@@ -5,11 +5,13 @@ from uuid import uuid4
 
 from app.clients.alarm_events_client import AlarmEventsClient
 from app.exceptions.bad_request_exception import BadRequestException
+from app.exceptions.sensors_high_on_activation_exception import SensorsHighOnActivationException
 from app.jobs.alarm.alarm_manager import AlarmManager
 from app.jobs.detection.detection_manager import DetectionManager
 from app.jobs.detection.impl.notification_scheduler import NotificationScheduler
+from app.jobs.sensor.sensors_listener import SensorsListener
 from app.models.camera import Camera
-from app.models.device_group import DeviceGroup
+from app.models.device_group import DeviceGroup, DeviceGroupSensorDto, DeviceGroupSensorLinkInputDto
 from app.models.enums.device_group_status import DeviceGroupStatus
 from app.models.sensor import Sensor
 from app.repositories.camera.camera_repository import CameraRepository
@@ -28,7 +30,8 @@ class DeviceGroupServiceImpl(DeviceGroupService):
                  alarm_manager: AlarmManager,
                  alarm_events_client: AlarmEventsClient,
                  detection_manager: DetectionManager,
-                 notification_scheduler: NotificationScheduler):
+                 notification_scheduler: NotificationScheduler,
+                 sensors_listener: SensorsListener):
         self.device_group_repository = device_group_repository
         self.camera_repository = camera_repository
         self.sensor_repository = sensor_repository
@@ -36,7 +39,12 @@ class DeviceGroupServiceImpl(DeviceGroupService):
         self.alarm_events_client = alarm_events_client
         self.detection_manager = detection_manager
         self.notification_scheduler = notification_scheduler
+        self.sensors_listener = sensors_listener
         self._pending_start_handles: dict[int, CancellableExecution] = {}
+        # Serializes the arm/disarm state transitions (do_start_listening runs on the grace
+        # timer thread, do_stop_listening on the request thread) so the arm-time level check
+        # can't interleave with a concurrent disarm.
+        self._state_lock = threading.RLock()
 
         # Publish initial state for all existing groups and recover detection
         for group in self.device_group_repository.find_all_devices_groups():
@@ -47,6 +55,8 @@ class DeviceGroupServiceImpl(DeviceGroupService):
                 self.device_group_repository.update_device_group(group)
                 sensors = self.device_group_repository.find_device_group_sensors_by_id(group.id)
                 self.sensor_repository.update_listening_batch(sensors, True)
+                # Level-triggered arm: a sensor already HIGH at recovery must fire immediately.
+                self._fire_if_any_sensor_high(sensors)
 
             event_manager.publish_device_group_event_sync(group.id, group.status.value)
             if group.status in (DeviceGroupStatus.LISTENING, DeviceGroupStatus.ALARM):
@@ -122,13 +132,14 @@ class DeviceGroupServiceImpl(DeviceGroupService):
             await event_manager.unsubscribe_device_group(group_id, queue)
             print(f"Client disconnected from device group {group_id} stream")
 
-    def get_device_group_sensors_by_id(self, group_id: int) -> Sequence[Sensor]:
-        return self.device_group_repository.find_device_group_sensors_by_id(group_id)
+    def get_device_group_sensors_by_id(self, group_id: int) -> Sequence[DeviceGroupSensorDto]:
+        return self.device_group_repository.find_device_group_sensors_with_flags(group_id)
 
-    def update_device_group_sensors_by_id(self, group_id: int, sensor_ids: Sequence[str]) -> Sequence[Sensor]:
+    def update_device_group_sensors_by_id(self, group_id: int,
+                                          sensor_links: Sequence[DeviceGroupSensorLinkInputDto]) -> Sequence[DeviceGroupSensorDto]:
         if self.device_group_repository.find_device_group_by_id(group_id).status != DeviceGroupStatus.IDLE:
             raise BadRequestException("Can't update while not idle")
-        return self.device_group_repository.update_device_group_sensors_by_id(group_id, sensor_ids)
+        return self.device_group_repository.update_device_group_sensors_by_id(group_id, sensor_links)
 
     def get_device_group_cameras_by_id(self, group_id: int) -> Sequence[Camera]:
         return self.device_group_repository.find_device_group_cameras_by_id(group_id)
@@ -149,6 +160,12 @@ class DeviceGroupServiceImpl(DeviceGroupService):
         # Only permit start listening if no other group is listening
         if not self.device_group_repository.are_all_groups_idle():
             raise BadRequestException("Not all groups are idle, can't start listening")
+
+        # Pre-activation check: refuse to arm if any sensor flagged "check on activation"
+        # is currently HIGH (e.g. an open door/window). Report the offending sensors so the
+        # UI can list them. A sensor whose state can't be read is treated as blocking (we
+        # can't confirm it's closed, so we don't arm).
+        self._reject_if_check_on_activation_sensors_high(group_id)
 
         # 1. Persist to DB first — this is the operation that can fail.
         # New arming session id: invalidates any still-pending fire from a previous arming.
@@ -186,61 +203,110 @@ class DeviceGroupServiceImpl(DeviceGroupService):
         return self.get_device_group_by_id(group_id)
 
     def do_start_listening(self, group_id: int):
-        self._pending_start_handles.pop(group_id, None)
-        group = self.device_group_repository.find_device_group_by_id(group_id)
+        with self._state_lock:
+            self._pending_start_handles.pop(group_id, None)
+            group = self.device_group_repository.find_device_group_by_id(group_id)
 
-        # Guard: if the group was stopped while waiting, do nothing
-        if group.status != DeviceGroupStatus.WAITING_TO_START_LISTENING:
-            return
+            # Guard: if the group was stopped while waiting, do nothing. Read inside the lock
+            # so a disarm that committed IDLE just before us is observed here.
+            if group.status != DeviceGroupStatus.WAITING_TO_START_LISTENING:
+                return
 
-        group.status = DeviceGroupStatus.LISTENING
-        self.device_group_repository.update_device_group(group)
+            group.status = DeviceGroupStatus.LISTENING
+            self.device_group_repository.update_device_group(group)
 
-        # Publish status change event
-        event_manager.publish_device_group_event_sync(group_id, DeviceGroupStatus.LISTENING.value)
+            # Publish status change event
+            event_manager.publish_device_group_event_sync(group_id, DeviceGroupStatus.LISTENING.value)
 
-        sensors = self.get_device_group_sensors_by_id(group_id)
-        self.sensor_repository.update_listening_batch(sensors, True)
+            sensors = self.device_group_repository.find_device_group_sensors_by_id(group_id)
+            self.sensor_repository.update_listening_batch(sensors, True)
 
-        # NOTE: do NOT stop the waiting audio here. It was started with
-        # duration=wait_to_start_alarm, and the MP3 player auto-stops after that
-        # duration measured from the *real* playback start (player auto_stop_timer).
-        # Sending an extra stop on this blind wall-clock timer raced the start: when
-        # the start was delayed (e.g. a slow cross-server call), the stop arrived
-        # right after it and truncated the sound to a few hundred ms. Manual disarm
-        # still force-stops everything via do_stop_listening -> notify_alarm_stopped.
+            # Level-triggered arm: the grace period (WAITING_TO_START) intentionally ignores
+            # sensor changes so the user can leave. Now that we are really LISTENING, read the
+            # current sensor levels once: if a sensor is already HIGH (e.g. a door left open on
+            # the way out), start the fire countdown immediately instead of waiting for an edge.
+            self._fire_if_any_sensor_high(sensors)
 
-        # Start motion detection in background (heavy operation)
-        group_cameras = self.device_group_repository.find_device_group_cameras_by_id(group_id)
-        camera_ips = [c.ip for c in group_cameras]
-        threading.Thread(
-            target=self.detection_manager.on_group_start_listening,
-            args=(group_id, camera_ips),
-            daemon=True
-        ).start()
+            # NOTE: do NOT stop the waiting audio here. It was started with
+            # duration=wait_to_start_alarm, and the MP3 player auto-stops after that
+            # duration measured from the *real* playback start (player auto_stop_timer).
+            # Sending an extra stop on this blind wall-clock timer raced the start: when
+            # the start was delayed (e.g. a slow cross-server call), the stop arrived
+            # right after it and truncated the sound to a few hundred ms. Manual disarm
+            # still force-stops everything via do_stop_listening -> notify_alarm_stopped.
+
+            # Start motion detection in background (heavy operation)
+            group_cameras = self.device_group_repository.find_device_group_cameras_by_id(group_id)
+            camera_ips = [c.ip for c in group_cameras]
+            threading.Thread(
+                target=self.detection_manager.on_group_start_listening,
+                args=(group_id, camera_ips),
+                daemon=True
+            ).start()
 
     def do_stop_listening(self, group_id: int):
-        sensors = self.get_device_group_sensors_by_id(group_id)
-        self.sensor_repository.update_listening_batch(sensors, False)
+        with self._state_lock:
+            # Disarm the state FIRST: stop sensors listening, flip the group to IDLE and clear
+            # the arming session before tearing down the alarm. This way a racing arm-time
+            # level check or edge callback sees a non-LISTENING group with a nulled session and
+            # cannot resurrect self.alarm; stop_alarm() below then cancels any pending fire.
+            sensors = self.device_group_repository.find_device_group_sensors_by_id(group_id)
+            self.sensor_repository.update_listening_batch(sensors, False)
 
-        self.alarm_manager.stop_alarm()
+            group = self.device_group_repository.find_device_group_by_id(group_id)
+            group.status = DeviceGroupStatus.IDLE
+            group.arming_session_id = None
+            self.device_group_repository.update_device_group(group)
 
-        # Stop all audio (warning, waiting, alarm) regardless of current state
-        self._audio_fire_and_forget(self.alarm_events_client.notify_alarm_stopped)
+            # Publish status change event
+            event_manager.publish_device_group_event_sync(group_id, DeviceGroupStatus.IDLE.value)
 
-        # Cancel pending notifications for this group (alarm stopped = normal re-entry)
-        self.notification_scheduler.cancel_group(group_id)
+            self.alarm_manager.stop_alarm()
 
-        group = self.device_group_repository.find_device_group_by_id(group_id)
-        group.status = DeviceGroupStatus.IDLE
-        group.arming_session_id = None
-        self.device_group_repository.update_device_group(group)
+            # Stop all audio (warning, waiting, alarm) regardless of current state
+            self._audio_fire_and_forget(self.alarm_events_client.notify_alarm_stopped)
 
-        # Publish status change event
-        event_manager.publish_device_group_event_sync(group_id, DeviceGroupStatus.IDLE.value)
+            # Cancel pending notifications for this group (alarm stopped = normal re-entry)
+            self.notification_scheduler.cancel_group(group_id)
 
-        # Stop motion detection in background (heavy operation)
-        threading.Thread(
-            target=self.detection_manager.on_all_groups_idle,
-            daemon=True
-        ).start()
+            # Stop motion detection in background (heavy operation)
+            threading.Thread(
+                target=self.detection_manager.on_all_groups_idle,
+                daemon=True
+            ).start()
+
+    def _reject_if_check_on_activation_sensors_high(self, group_id: int):
+        """Raise SensorsHighOnActivationException if any 'check on activation' sensor of the
+        group is currently HIGH (or unreadable). Called before arming."""
+        check_sensors = self.device_group_repository.find_check_on_activation_sensors(group_id)
+        high_sensors = []
+        for sensor in check_sensors:
+            try:
+                state = self.sensors_listener.get_status_by_sensor(sensor)
+            except Exception as e:
+                print(f"check-on-activation: failed to read sensor {sensor.id} "
+                      f"(pin {sensor.gpio_pin_number} @ {sensor.gpio_server_url}): {e}")
+                state = 1  # fail-safe: can't confirm it's closed -> block activation
+            if state == 1:
+                high_sensors.append({
+                    "id": sensor.id,
+                    "name": sensor.name,
+                    "gpio_pin_number": sensor.gpio_pin_number,
+                    "gpio_server_url": sensor.gpio_server_url,
+                })
+        if high_sensors:
+            raise SensorsHighOnActivationException(high_sensors)
+
+    def _fire_if_any_sensor_high(self, sensors: Sequence[Sensor]):
+        """Level-triggered arm helper: if any of the given (now listening) sensors is currently
+        HIGH, start the fire countdown immediately. The alarm manager guards against double
+        firing, so calling it for the first HIGH sensor is enough."""
+        for sensor in sensors:
+            try:
+                if self.sensors_listener.get_status_by_sensor(sensor) == 1:
+                    print(f"Arm-time level check: sensor {sensor.name} (pin {sensor.gpio_pin_number} "
+                          f"@ {sensor.gpio_server_url}) is HIGH -> starting fire countdown")
+                    self.alarm_manager.on_sensor_triggered(sensor.id)
+                    return
+            except Exception as e:
+                print(f"Arm-time level check failed for sensor {sensor.id}: {e}")

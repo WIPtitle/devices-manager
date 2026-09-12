@@ -3,7 +3,12 @@ from sqlmodel import select
 
 from app.exceptions.not_found_exception import NotFoundException
 from app.models.camera import Camera
-from app.models.device_group import DeviceGroup
+from app.models.device_group import (
+    DeviceGroup,
+    DeviceGroupSensorDto,
+    DeviceGroupSensorLink,
+    DeviceGroupSensorLinkInputDto,
+)
 from app.models.enums.device_group_status import DeviceGroupStatus
 from app.models.sensor import Sensor
 from app.repositories.device_group.device_group_repository import DeviceGroupRepository
@@ -70,23 +75,78 @@ class DeviceGroupRepositoryImpl(DeviceGroupRepository):
         session.close()
         return sensors
 
-    def update_device_group_sensors_by_id(self, device_group_id: int, sensor_ids: Sequence[str]) -> Sequence[Sensor]:
-        statement = select(DeviceGroup).where(DeviceGroup.id == device_group_id)
+    def find_device_group_sensors_with_flags(self, device_group_id: int) -> Sequence[DeviceGroupSensorDto]:
         session = self.database_connector.get_new_session()
-        device_group = session.exec(statement).unique().first()
-        if device_group is None:
+        group_exists = session.exec(select(DeviceGroup.id).where(DeviceGroup.id == device_group_id)).first()
+        if group_exists is None:
+            session.close()
             raise NotFoundException("Device group was not found")
 
-        statement = select(Sensor).where(Sensor.id.in_(sensor_ids))
-        new_sensors = session.exec(statement).unique().all()
+        statement = (
+            select(Sensor, DeviceGroupSensorLink.check_on_activation)
+            .join(DeviceGroupSensorLink, DeviceGroupSensorLink.sensor_id == Sensor.id)
+            .where(DeviceGroupSensorLink.device_group_id == device_group_id)
+        )
+        rows = session.exec(statement).all()
+        result = [DeviceGroupSensorDto.from_sensor(sensor, check_on_activation) for sensor, check_on_activation in rows]
+        session.close()
+        return result
 
-        device_group.sensors = new_sensors
-
-        session.commit()
-        session.refresh(device_group)
-        sensors = device_group.sensors
+    def find_check_on_activation_sensors(self, device_group_id: int) -> Sequence[Sensor]:
+        session = self.database_connector.get_new_session()
+        statement = (
+            select(Sensor)
+            .join(DeviceGroupSensorLink, DeviceGroupSensorLink.sensor_id == Sensor.id)
+            .where(
+                DeviceGroupSensorLink.device_group_id == device_group_id,
+                DeviceGroupSensorLink.check_on_activation == True,  # noqa: E712 (SQL boolean predicate)
+            )
+        )
+        sensors = session.exec(statement).unique().all()
         session.close()
         return sensors
+
+    def update_device_group_sensors_by_id(self, device_group_id: int,
+                                          sensor_links: Sequence[DeviceGroupSensorLinkInputDto]) -> Sequence[DeviceGroupSensorDto]:
+        session = self.database_connector.get_new_session()
+        group_exists = session.exec(select(DeviceGroup.id).where(DeviceGroup.id == device_group_id)).first()
+        if group_exists is None:
+            session.close()
+            raise NotFoundException("Device group was not found")
+
+        # Deduplicate incoming links by sensor_id (last one wins) to avoid PK collisions.
+        wanted: dict[str, bool] = {}
+        for link in sensor_links:
+            wanted[link.sensor_id] = bool(link.check_on_activation)
+
+        # Only keep links to sensors that actually exist.
+        if wanted:
+            existing_sensor_ids = set(
+                session.exec(select(Sensor.id).where(Sensor.id.in_(list(wanted.keys())))).all()
+            )
+        else:
+            existing_sensor_ids = set()
+
+        # Replace all existing links for this group.
+        current_links = session.exec(
+            select(DeviceGroupSensorLink).where(DeviceGroupSensorLink.device_group_id == device_group_id)
+        ).all()
+        for current in current_links:
+            session.delete(current)
+        session.flush()
+
+        for sensor_id, check_on_activation in wanted.items():
+            if sensor_id not in existing_sensor_ids:
+                continue
+            session.add(DeviceGroupSensorLink(
+                device_group_id=device_group_id,
+                sensor_id=sensor_id,
+                check_on_activation=check_on_activation,
+            ))
+
+        session.commit()
+        session.close()
+        return self.find_device_group_sensors_with_flags(device_group_id)
 
     def find_device_group_cameras_by_id(self, device_group_id: int) -> Sequence[Camera]:
         statement = select(DeviceGroup).where(DeviceGroup.id == device_group_id)

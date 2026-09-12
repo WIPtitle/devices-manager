@@ -10,9 +10,13 @@ from app.exceptions.authentication_exception import AuthenticationException
 from app.exceptions.authorization_exception import AuthorizationException
 from app.exceptions.bad_request_exception import BadRequestException
 from app.models.camera import Camera
-from app.models.device_group import DeviceGroup, DeviceGroupInputDto
+from app.models.device_group import (
+    DeviceGroup,
+    DeviceGroupInputDto,
+    DeviceGroupSensorDto,
+    DeviceGroupSensorLinkInputDto,
+)
 from app.models.enums.device_group_status import DeviceGroupStatus
-from app.models.sensor import Sensor
 from app.routers.router_wrapper import RouterWrapper
 from app.services.device_group.device_group_service import DeviceGroupService
 
@@ -57,16 +61,17 @@ class DeviceGroupRouter(RouterWrapper):
                                    media_type="text/event-stream")
 
         @self.router.get("/{group_id}/sensors")
-        def get_device_group_sensors(group_id: int) -> Sequence[Sensor]:
+        def get_device_group_sensors(group_id: int) -> Sequence[DeviceGroupSensorDto]:
             return self.device_group_service.get_device_group_sensors_by_id(group_id)
 
         @self.router.put("/{group_id}/sensors")
-        async def update_device_group_sensors(request: Request, group_id: int, sensor_ids: Sequence[str]) -> Sequence[Sensor]:
+        async def update_device_group_sensors(request: Request, group_id: int,
+                                              sensor_links: Sequence[DeviceGroupSensorLinkInputDto]) -> Sequence[DeviceGroupSensorDto]:
             token = request.headers.get("Authorization")
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.update_device_group_sensors_by_id(group_id, sensor_ids)
+            return self.device_group_service.update_device_group_sensors_by_id(group_id, sensor_links)
 
         @self.router.get("/{group_id}/cameras")
         def get_device_group_cameras(group_id: int) -> Sequence[Camera]:

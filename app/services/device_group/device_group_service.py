@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from typing import Sequence
 from app.models.camera import Camera
-from app.models.device_group import DeviceGroup
+from app.models.device_group import DeviceGroup, DeviceGroupSensorDto, DeviceGroupSensorLinkInputDto
 from app.models.sensor import Sensor
 
 
@@ -27,11 +27,12 @@ class DeviceGroupService(ABC):
         pass
 
     @abstractmethod
-    def get_device_group_sensors_by_id(self, group_id: int) -> Sequence[Sensor]:
+    def get_device_group_sensors_by_id(self, group_id: int) -> Sequence[DeviceGroupSensorDto]:
         pass
 
     @abstractmethod
-    def update_device_group_sensors_by_id(self, group_id: int, sensor_ids: Sequence[str]) -> Sequence[Sensor]:
+    def update_device_group_sensors_by_id(self, group_id: int,
+                                          sensor_links: Sequence[DeviceGroupSensorLinkInputDto]) -> Sequence[DeviceGroupSensorDto]:
         pass
 
     @abstractmethod

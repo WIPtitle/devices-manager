@@ -138,7 +138,7 @@ system_config_service = SystemConfigServiceImpl(
 # before device_group_service recovery tries to start detection workers
 camera_service = CameraServiceImpl(camera_repository=camera_repository, recording_service=recording_service)
 sensor_service = SensorServiceImpl(sensor_repository=sensor_repository, sensors_listener=sensors_listener)
-device_group_service = DeviceGroupServiceImpl(device_group_repository, camera_repository, sensor_repository, alarm_manager, alarm_events_client, detection_manager, notification_scheduler)
+device_group_service = DeviceGroupServiceImpl(device_group_repository, camera_repository, sensor_repository, alarm_manager, alarm_events_client, detection_manager, notification_scheduler, sensors_listener)
 
 bindings[DatabaseConnector] = database_connector
 bindings[AlarmEventsClient] = alarm_events_client

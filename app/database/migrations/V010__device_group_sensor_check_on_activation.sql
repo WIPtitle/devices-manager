@@ -1,0 +1,1 @@
+ALTER TABLE devicegroupsensorlink ADD COLUMN IF NOT EXISTS check_on_activation BOOLEAN NOT NULL DEFAULT FALSE;

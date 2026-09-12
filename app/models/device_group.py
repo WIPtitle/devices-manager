@@ -14,6 +14,32 @@ class DeviceGroupInputDto(SQLModel):
 class DeviceGroupSensorLink(SQLModel, table=True):
     device_group_id: int = Field(foreign_key="devicegroup.id", primary_key=True)
     sensor_id: str = Field(foreign_key="sensor.id", primary_key=True)
+    check_on_activation: bool = Field(default=False)
+
+
+class DeviceGroupSensorLinkInputDto(SQLModel):
+    sensor_id: str
+    check_on_activation: bool = False
+
+
+class DeviceGroupSensorDto(SQLModel):
+    id: str
+    gpio_pin_number: int
+    gpio_server_url: str
+    name: str
+    listening: bool
+    check_on_activation: bool
+
+    @classmethod
+    def from_sensor(cls, sensor: Sensor, check_on_activation: bool):
+        return cls(
+            id=sensor.id,
+            gpio_pin_number=sensor.gpio_pin_number,
+            gpio_server_url=sensor.gpio_server_url,
+            name=sensor.name,
+            listening=sensor.listening,
+            check_on_activation=check_on_activation,
+        )
 
 
 class DeviceGroupCameraLink(SQLModel, table=True):
