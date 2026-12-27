@@ -119,6 +119,9 @@ class SensorsListenerImpl(SensorsListener):
         if key in self.sensor_states:
             del self.sensor_states[key]
 
+    def get_cached_status_by_sensor(self, sensor: Sensor) -> int | None:
+        return self.sensor_states.get((sensor.gpio_server_url, sensor.gpio_pin_number))
+
     def get_status_by_sensor(self, sensor: Sensor) -> int:
         """Get current status of a sensor (0=LOW, 1=HIGH), cached if available"""
         key = (sensor.gpio_server_url, sensor.gpio_pin_number)
