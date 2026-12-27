@@ -135,7 +135,7 @@ class CameraRouter(RouterWrapper):
                         if await request.is_disconnected():
                             break
                 except Exception as e:
-                    print(f"Stream error for camera {ip}: {e}")
+                    print(f"Stream error for camera {ip}: {mask_credentials(str(e))}")
                 finally:
                     pass
 
