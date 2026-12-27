@@ -28,8 +28,12 @@ class CameraRouter(RouterWrapper):
 
     def _define_routes(self):
         @self.router.get("/{ip}")
-        def get_camera_by_ip(ip: str) -> Camera:
-            return self.camera_service.get_by_ip(ip)
+        async def get_camera_by_ip(request: Request, ip: str) -> Camera:
+            token = request.headers.get("Authorization")
+            user = await self.auth_client.get_authenticated_user(token)
+            if user is None:
+                raise AuthorizationException("Not authorized")
+            return await asyncio.to_thread(self.camera_service.get_by_ip, ip)
 
         @self.router.post("/", operation_id="create_camera_slash")
         @self.router.post("", operation_id="create_camera_without_slash")
@@ -66,8 +70,12 @@ class CameraRouter(RouterWrapper):
             return camera
 
         @self.router.get("/")
-        def get_all_cameras() -> Sequence[Camera]:
-            return self.camera_service.get_all()
+        async def get_all_cameras(request: Request) -> Sequence[Camera]:
+            token = request.headers.get("Authorization")
+            user = await self.auth_client.get_authenticated_user(token)
+            if user is None:
+                raise AuthorizationException("Not authorized")
+            return await asyncio.to_thread(self.camera_service.get_all)
 
         @self.router.post("/snapshot")
         async def get_camera_snapshot(request: Request, camera: CameraInputDto):
