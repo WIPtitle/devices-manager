@@ -7,6 +7,7 @@ from app.models.recording import RecordingInputDto, Recording
 from app.repositories.camera.camera_repository import CameraRepository
 from app.services.camera.camera_service import CameraService
 from app.services.recording.recording_service import RecordingService
+from app.utils.redact import mask_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class CameraServiceImpl(CameraService):
                     else:
                         logger.info(f"Camera {camera.ip} already recording")
                 except Exception as e:
-                    logger.error(f"Failed to start recording for camera {camera.ip}: {e}")
+                    logger.error(f"Failed to start recording for camera {camera.ip}: {mask_credentials(str(e))}")
 
         logger.info(f"Initial recording startup complete. Started {started_count} recordings.")
 
@@ -73,7 +74,7 @@ class CameraServiceImpl(CameraService):
                 )
                 logger.info(f"Started recording for new camera {camera.ip}")
             except Exception as e:
-                logger.error(f"Failed to start recording for new camera {camera.ip}: {e}")
+                logger.error(f"Failed to start recording for new camera {camera.ip}: {mask_credentials(str(e))}")
 
         return camera
 
@@ -87,7 +88,7 @@ class CameraServiceImpl(CameraService):
         try:
             self.recording_service.stop_by_camera_ip(ip)
         except Exception as e:
-            logger.error(f"Error stopping recording for deleted camera {ip}: {e}")
+            logger.error(f"Error stopping recording for deleted camera {ip}: {mask_credentials(str(e))}")
         return camera
 
     def get_all(self) -> Sequence[Camera]:

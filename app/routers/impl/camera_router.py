@@ -12,6 +12,7 @@ from app.exceptions.bad_request_exception import BadRequestException
 from app.models.camera import Camera, CameraInputDto
 from app.routers.router_wrapper import RouterWrapper
 from app.services.camera.camera_service import CameraService
+from app.utils.redact import mask_credentials
 from app.services.streaming.ffmpeg_streamer import FFmpegStreamManager
 from app.services.streaming.live_http import register_live_routes
 
@@ -104,7 +105,7 @@ class CameraRouter(RouterWrapper):
             except BadRequestException:
                 raise
             except Exception as e:
-                raise BadRequestException(f"Snapshot failed: {e}")
+                raise BadRequestException(f"Snapshot failed: {mask_credentials(str(e))}")
 
         register_live_routes(self.router, live_hub, lambda: self.auth_client)
 

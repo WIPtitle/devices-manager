@@ -11,6 +11,7 @@ import numpy as np
 from app.models.camera import Camera
 from app.models.recording import Recording
 from app.services.streaming.live_hub import live_output_args
+from app.utils.redact import mask_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +134,7 @@ class RecordingThread(threading.Thread):
                     self.retry_delay = 1
 
                 except Exception as e:
-                    print(f"Error in recording thread: {e}")
+                    print(f"Error in recording thread: {mask_credentials(str(e))}")
                     if self.running:
                         time.sleep(min(self.retry_delay, self.max_retry_delay))
                         self.retry_delay = min(self.retry_delay * 2, self.max_retry_delay)
@@ -146,7 +147,7 @@ class RecordingThread(threading.Thread):
                 try:
                     self.on_completion_callback(self.recording)
                 except Exception as e:
-                    print(f"Error calling recording completion callback: {e}")
+                    print(f"Error calling recording completion callback: {mask_credentials(str(e))}")
 
 
     def _live_port_granted_by_hub(self):
@@ -257,7 +258,7 @@ class RecordingThread(threading.Thread):
                         with open(stderr_path, 'r') as f:
                             stderr_output = f.read().strip()
                         if stderr_output:
-                            print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}: {stderr_output[-500:]}")
+                            print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}: {mask_credentials(stderr_output[-500:])}")
                         else:
                             print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}")
                         os.remove(stderr_path)
@@ -273,7 +274,7 @@ class RecordingThread(threading.Thread):
                     with open(stderr_path, 'r') as f:
                         stderr_output = f.read().strip()
                     if stderr_output:
-                        print(f"FFmpeg stopped for {self.recording.camera_ip}: {stderr_output[-500:]}")
+                        print(f"FFmpeg stopped for {self.recording.camera_ip}: {mask_credentials(stderr_output[-500:])}")
                     os.remove(stderr_path)
                 except:
                     pass
@@ -293,7 +294,7 @@ class RecordingThread(threading.Thread):
             return ffmpeg_exited_ok
 
         except Exception as e:
-            print(f"FFmpeg error: {e}")
+            print(f"FFmpeg error: {mask_credentials(str(e))}")
             return False
 
     def _read_frames(self, proc):
@@ -334,7 +335,7 @@ class RecordingThread(threading.Thread):
                             self.proc.kill()
                             self.proc.wait()
                 except Exception as e:
-                    print(f"Error stopping ffmpeg: {e}")
+                    print(f"Error stopping ffmpeg: {mask_credentials(str(e))}")
                 finally:
                     self.proc = None
 
@@ -399,14 +400,14 @@ class RecordingThread(threading.Thread):
                         pass
                 print(f"Merged {len(segments)} segments into {self.file_path}")
             else:
-                print(f"Merge failed for {self.file_path}: {result.stderr.decode()}")
+                print(f"Merge failed for {self.file_path}: {mask_credentials(result.stderr.decode())}")
                 try:
                     os.remove(temp_path)
                 except:
                     pass
 
         except Exception as e:
-            print(f"Error merging segments for {self.file_path}: {e}")
+            print(f"Error merging segments for {self.file_path}: {mask_credentials(str(e))}")
 
     def stop(self):
         self.running = False

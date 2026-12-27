@@ -12,6 +12,7 @@ from app.models.disk_usage import DiskUsage
 from app.models.recording import Recording, get_recordings_path, get_alarm_recordings_path, RecordingInputDto
 from app.repositories.camera.camera_repository import CameraRepository
 from app.repositories.recording.recording_repository import RecordingRepository
+from app.utils.redact import mask_credentials
 from app.utils.delayed_execution import delay_execution
 
 
@@ -25,7 +26,7 @@ def delete_file(file_path):
     except FileNotFoundError:
         return None
     except Exception as e:
-        print(f"Error deleting file {file_path}: {e}")
+        print(f"Error deleting file {file_path}: {mask_credentials(str(e))}")
         return None
 
 
@@ -83,7 +84,7 @@ class RecordingsManagerImpl(RecordingsManager):
                 else:
                     break
         except Exception as e:
-            print(f"Error during disk cleanup for {recording.camera_ip}, proceeding anyway: {e}")
+            print(f"Error during disk cleanup for {recording.camera_ip}, proceeding anyway: {mask_credentials(str(e))}")
 
         if camera.always_recording:
             duration = self.always_recording_duration
@@ -152,7 +153,7 @@ class RecordingsManagerImpl(RecordingsManager):
         try:
             camera = self.camera_repository.find_by_ip(camera_ip)
         except Exception as e:
-            print(f"Camera {camera_ip} no longer exists, skipping rotation: {e}")
+            print(f"Camera {camera_ip} no longer exists, skipping rotation: {mask_credentials(str(e))}")
             return
 
         with self.lock:
@@ -164,7 +165,7 @@ class RecordingsManagerImpl(RecordingsManager):
         try:
             self.stop_recording(recording)
         except Exception as e:
-            print(f"Error stopping recording for {camera_ip}, forcing cleanup: {e}")
+            print(f"Error stopping recording for {camera_ip}, forcing cleanup: {mask_credentials(str(e))}")
             with self.lock:
                 self.active_recordings.pop(camera_ip, None)
                 self.active_threads.pop(camera_ip, None)
@@ -185,7 +186,7 @@ class RecordingsManagerImpl(RecordingsManager):
                 print(f"Rotated to new recording {new_recording.id} for always-on camera {camera_ip}")
                 return
             except Exception as e:
-                print(f"Error rotating recording for {camera_ip} (attempt {attempt + 1}/{max_retries}): {e}")
+                print(f"Error rotating recording for {camera_ip} (attempt {attempt + 1}/{max_retries}): {mask_credentials(str(e))}")
                 with self.lock:
                     self.active_recordings.pop(camera_ip, None)
                     self.active_threads.pop(camera_ip, None)
@@ -215,7 +216,7 @@ class RecordingsManagerImpl(RecordingsManager):
             self.start_recording(new_recording)
             print(f"Recovered recording for camera {camera_ip} (new recording {new_recording.id})")
         except Exception as e:
-            print(f"CRITICAL: Recovery failed for camera {camera_ip}: {e}")
+            print(f"CRITICAL: Recovery failed for camera {camera_ip}: {mask_credentials(str(e))}")
 
     def delete_recording_file(self, recording: Recording):
         try:
@@ -233,7 +234,7 @@ class RecordingsManagerImpl(RecordingsManager):
                 else:
                     break
         except Exception as e:
-            print(f"Error deleting recording file for {recording.id}: {e}")
+            print(f"Error deleting recording file for {recording.id}: {mask_credentials(str(e))}")
 
     def get_current_recording_by_camera_ip(self, camera_ip: str):
         with self.lock:
@@ -254,7 +255,7 @@ class RecordingsManagerImpl(RecordingsManager):
             self.recording_repository.set_stopped(recording)
             print(f"Marked recording {recording.id} as completed for camera {recording.camera_ip}")
         except Exception as e:
-            print(f"Error marking recording {recording.id} as completed: {e}")
+            print(f"Error marking recording {recording.id} as completed: {mask_credentials(str(e))}")
 
     def trigger_orphan_files_cleanup(self):
         """Trigger async cleanup of orphan recording files."""
@@ -284,7 +285,7 @@ class RecordingsManagerImpl(RecordingsManager):
                 db_recordings = self.recording_repository.find_all()
                 db_recording_names = {rec.name for rec in db_recordings if rec.name}
             except Exception as e:
-                print(f"Error fetching recordings from DB: {e}")
+                print(f"Error fetching recordings from DB: {mask_credentials(str(e))}")
                 return
 
             # Get currently active recording names (don't delete files being recorded)
@@ -299,7 +300,7 @@ class RecordingsManagerImpl(RecordingsManager):
                 try:
                     files = os.listdir(recordings_path)
                 except Exception as e:
-                    print(f"Error listing directory {recordings_path}: {e}")
+                    print(f"Error listing directory {recordings_path}: {mask_credentials(str(e))}")
                     continue
 
                 for filename in files:
@@ -317,7 +318,7 @@ class RecordingsManagerImpl(RecordingsManager):
                         except FileNotFoundError:
                             pass
                         except Exception as e:
-                            print(f"Error deleting stale ffmpeg stderr log {stderr_path}: {e}")
+                            print(f"Error deleting stale ffmpeg stderr log {stderr_path}: {mask_credentials(str(e))}")
                         continue
 
                     # Extract base name (handle segments like file_000.mkv, file_001.mkv)
@@ -335,7 +336,7 @@ class RecordingsManagerImpl(RecordingsManager):
                             deleted_count += 1
                             print(f"Deleted orphan file: {file_path}")
                         except Exception as e:
-                            print(f"Error deleting orphan file {file_path}: {e}")
+                            print(f"Error deleting orphan file {file_path}: {mask_credentials(str(e))}")
 
             print(f"Orphan files cleanup completed. Deleted {deleted_count} files.")
 
@@ -433,7 +434,7 @@ class RecordingsManagerImpl(RecordingsManager):
                                     except:
                                         pass
                             else:
-                                print(f"Startup recovery: merge failed for recording {recording.id}: {result.stderr.decode()}")
+                                print(f"Startup recovery: merge failed for recording {recording.id}: {mask_credentials(result.stderr.decode())}")
                                 try:
                                     os.remove(temp_path)
                                 except:
@@ -443,7 +444,7 @@ class RecordingsManagerImpl(RecordingsManager):
                     print(f"Startup recovery: completed recording {recording.id}")
 
                 except Exception as e:
-                    print(f"Startup recovery: error recovering recording {recording.id}: {e}")
+                    print(f"Startup recovery: error recovering recording {recording.id}: {mask_credentials(str(e))}")
 
         threading.Thread(target=recovery_loop, daemon=True).start()
 
