@@ -19,6 +19,10 @@ _TS_HEADERS = [
 ]
 
 
+async def _send(send, message):
+    await asyncio.wait_for(send(message), timeout=SEND_TIMEOUT_S)
+
+
 async def _wait_disconnect(receive):
     while True:
         message = await receive()
@@ -33,9 +37,9 @@ class LiveTsResponse(Response):
         self.ip = ip
 
     async def _unavailable(self, send):
-        await send({"type": "http.response.start", "status": 503,
-                    "headers": [(b"content-type", b"application/json"), (b"cache-control", b"no-store")]})
-        await send({"type": "http.response.body", "body": b'{"message":"Camera live stream unavailable"}'})
+        await _send(send, {"type": "http.response.start", "status": 503,
+                           "headers": [(b"content-type", b"application/json"), (b"cache-control", b"no-store")]})
+        await _send(send, {"type": "http.response.body", "body": b'{"message":"Camera live stream unavailable"}'})
 
     async def __call__(self, scope, receive, send):
         loop = asyncio.get_running_loop()
@@ -49,41 +53,32 @@ class LiveTsResponse(Response):
 
         sub = await asyncio.to_thread(self.live_hub.subscribe, self.ip, wake)
         if sub is None:
-            await self._unavailable(send)
+            try:
+                await self._unavailable(send)
+            except asyncio.TimeoutError:
+                pass
             return
         disconnected = asyncio.ensure_future(_wait_disconnect(receive))
         deadline = loop.time() + FIRST_DATA_TIMEOUT_S
-        responded = False
         started = False
         try:
             while True:
                 wakeup.clear()
                 items, reason = sub.drain()
                 if items:
-                    if not responded:
-                        responded = True
-                    try:
-                        if not started:
-                            await asyncio.wait_for(
-                                send({"type": "http.response.start", "status": 200, "headers": _TS_HEADERS}),
-                                timeout=SEND_TIMEOUT_S)
-                            started = True
-                        await asyncio.wait_for(
-                            send({"type": "http.response.body", "body": b"".join(items), "more_body": True}),
-                            timeout=SEND_TIMEOUT_S,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.info("live %s: subscriber dropped (send timeout)", self.ip)
-                        return
+                    if not started:
+                        await _send(send, {"type": "http.response.start", "status": 200, "headers": _TS_HEADERS})
+                        started = True
+                    await _send(send, {"type": "http.response.body", "body": b"".join(items), "more_body": True})
                 if reason is not None:
-                    if responded:
-                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    if started:
+                        await _send(send, {"type": "http.response.body", "body": b"", "more_body": False})
                     else:
                         await self._unavailable(send)
                     return
                 if items:
                     continue
-                timeout = None if responded else deadline - loop.time()
+                timeout = None if started else deadline - loop.time()
                 if timeout is not None and timeout <= 0:
                     await self._unavailable(send)
                     return
@@ -95,6 +90,8 @@ class LiveTsResponse(Response):
                     waiter.cancel()
                 if disconnected.done():
                     return
+        except asyncio.TimeoutError:
+            logger.info("live %s: subscriber dropped (send timeout)", self.ip)
         finally:
             disconnected.cancel()
             self.live_hub.unsubscribe(self.ip, sub)

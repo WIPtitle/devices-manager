@@ -7,8 +7,9 @@ import time
 
 import pytest
 
-from app.services.streaming.live_hub import (BACKOFF_MAX_S, CameraInfo, LiveHub, ManagedProcess, camera_slot,
-                                              live_only_port, recorder_port, mask_rtsp)
+from app.services.streaming.live_hub import (BACKOFF_MAX_S, CameraInfo, LiveHub, ManagedProcess, live_only_port,
+                                              recorder_port)
+from app.utils.redact import mask_credentials
 from ts_helpers import FakeClock, StreamBuilder
 
 IP = "192.0.2.10"
@@ -75,7 +76,7 @@ class Env:
     def spawn(self, ip, url, port):
         if self.fail_spawn:
             raise OSError("boom")
-        assert port == live_only_port(camera_slot(IP))
+        assert port == live_only_port(self.hub.slots.slot_for(IP))
         p = FakeProcess(self.clock)
         self.procs.append(p)
         return p
@@ -137,8 +138,8 @@ def test_always_recording_never_spawns_even_in_gaps_and_backoff():
     e.sub()
     assert e.procs == [] and e.state() == "REC_GAP"
     token = object()
-    port = e.hub.recorder_started(IP, token, 0)
-    assert port == recorder_port(camera_slot(IP), 0)
+    e.hub.recorder_started(IP, token, 0)
+    assert e.hub.recorder_port(IP, 0) == recorder_port(e.hub.slots.slot_for(IP), 0)
     e.feed("rec_a")
     assert e.state() == "REC"
     e.clock.advance(1.6)
@@ -203,8 +204,7 @@ def test_handover_stops_live_only_before_recorder_and_never_respawns_during_reco
     e.sub()
     e.feed("live")
     t0 = e.clock()
-    port = e.hub.recorder_started(IP, "tok", 1)
-    assert port == recorder_port(camera_slot(IP), 1)
+    e.hub.recorder_started(IP, "tok", 1)
     assert e.procs[0].stops == [(t0, 0.8)]
     e.pump = None
     e.clock.advance(2)
@@ -223,6 +223,8 @@ def test_recorder_stopped_on_alarm_only_camera_with_viewers_starts_live_only():
     e.hub.recorder_started(IP, "tok", 0)
     assert len(e.procs[0].stops) == 1
     e.feed("rec_a")
+    e.pump = None
+    e.clock.advance(2)
     e.hub.recorder_stopped(IP, "tok")
     assert len(e.procs) == 2 and e.state() == "LIVE_STARTING"
     e.hub.unsubscribe(IP, s)
@@ -232,7 +234,7 @@ def test_recorder_stopped_before_late_started_is_ignored():
     e = Env()
     e.hub.get_hub(IP)
     e.hub.recorder_stopped(IP, "tok")
-    assert e.hub.recorder_started(IP, "tok", 0) is None
+    e.hub.recorder_started(IP, "tok", 0)
     assert e.state() == "IDLE"
 
 
@@ -322,13 +324,25 @@ def test_real_process_stops_on_sigint_and_stop_is_idempotent():
     mp.stop()
 
 
-def test_log_tail_masks_credentials(tmp_path):
-    log = tmp_path / "l.log"
-    log.write_text("a\nError opening input rtsp://user:p@ss@192.0.2.10:554/s: refused\n")
-    mp = ManagedProcess(python_child(False), str(log))
-    mp.stop()
-    assert "user" not in mp.log_tail() and "rtsp://***@192.0.2.10" in mp.log_tail()
-    assert mask_rtsp("x rtsp://a:b@h/p y") == "x rtsp://***@h/p y"
+def test_stderr_tail_is_masked_bounded_and_never_on_disk():
+    code = ("import sys\nfor i in range(50):\n sys.stderr.write('line %d\\n' % i)\n"
+            "sys.stderr.write('Error opening rtsp://user:p/a@ss@192.0.2.10:554/s: refused\\n')\n")
+    p = subprocess.Popen([sys.executable, "-c", code], stderr=subprocess.PIPE, start_new_session=True)
+    mp = ManagedProcess(p)
+    p.wait(5)
+    for _ in range(100):
+        if "refused" in mp.log_tail(1):
+            break
+        time.sleep(0.02)
+    tail = mp.log_tail(5)
+    assert "user" not in tail and "p/a" not in tail and "rtsp://***@192.0.2.10" in tail
+    assert len(mp._tail) == 20
+
+
+def test_mask_credentials_handles_slash_and_at_in_password():
+    assert mask_credentials("x rtsp://a:b@h/p y") == "x rtsp://***@h/p y"
+    assert mask_credentials("rtsp://u:pa/ss@wo@rd@192.0.2.1:554/s1 fail") == "rtsp://***@192.0.2.1:554/s1 fail"
+    assert mask_credentials("rtsp://192.0.2.1/s1 mail me@x.com") == "rtsp://192.0.2.1/s1 mail me@x.com"
 
 
 def test_real_handover_via_hub_within_one_second():
@@ -340,3 +354,90 @@ def test_real_handover_via_hub_within_one_second():
     t = time.monotonic()
     e.hub.recorder_started(IP, "tok", 0)
     assert time.monotonic() - t <= 1.1 and child.proc.poll() is not None
+
+
+def test_counters_key_set_is_exactly_the_contract():
+    e = Env()
+    st = e.hub.state(IP, e.info)
+    assert set(st["counters"]) == {"datagrams", "cc_errors", "psi_prefixed", "subscriber_drops",
+                                   "liveonly_starts", "rx_restarts"}
+    e.sub()
+    assert set(e.hub.state(IP, e.info)["counters"]) == set(st["counters"])
+
+
+def test_flapping_live_only_with_keyframes_keeps_growing_backoff_to_the_cap():
+    e = Env()
+    e.sub()
+    spawn_times = [e.clock()]
+    for _ in range(9):
+        e.feed("live")
+        e.sub()
+        e.clock.advance(3.0)
+        e.procs[-1].exit_code = 1
+        e.pump = None
+        n = len(e.procs)
+        while len(e.procs) == n:
+            e.tick(0.5)
+            assert e.clock() - spawn_times[-1] < 80
+        spawn_times.append(e.clock())
+    gaps = [b - a for a, b in zip(spawn_times, spawn_times[1:])]
+    assert gaps == sorted(gaps)
+    assert gaps[-1] >= BACKOFF_MAX_S
+
+
+def test_live_only_is_spawned_without_holding_the_hub_lock():
+    e = Env()
+    held = []
+    inner = e.spawn
+
+    def spawn(ip, url, port):
+        held.append(e.hub.get_hub(IP).lock.locked())
+        return inner(ip, url, port)
+
+    e.hub.process_factory = spawn
+    e.sub()
+    assert held == [False]
+
+
+def test_rec_data_without_registration_is_recorder_feed_and_stops_live_only():
+    e = Env()
+    e.sub()
+    e.feed("live")
+    e.pump = None
+    e.clock.advance(2.0)
+    e.feed("rec_a")
+    assert e.state() == "REC"
+    e.tick()
+    assert len(e.procs[0].stops) == 1
+    for _ in range(10):
+        e.tick()
+    assert len(e.procs) == 1
+
+
+def test_dead_recorder_token_is_pruned_and_live_only_resumes():
+    from app.services.streaming.live_hub import RecorderToken
+    e = Env()
+    s = e.sub()
+    token = RecorderToken()
+    e.hub.recorder_started(IP, token, 0)
+    assert e.state() == "REC_GAP"
+    token.alive = False
+    e.tick()
+    assert len(e.procs) == 2 and e.state() == "LIVE_STARTING"
+    e.hub.unsubscribe(IP, s)
+
+
+def test_deleted_camera_releases_hub_but_not_the_slot():
+    e = Env()
+    sub = e.sub()
+    slot = e.hub.slots.slot_for(IP)
+    closed = []
+    ch = e.hub.get_hub(IP)
+    ch.ingest.close = lambda: closed.append(1)
+    e.hub.camera_deleted(IP)
+    assert sub.close_reason == "camera_deleted" and closed == [1]
+    assert e.hub._hubs.get(IP) is None and ch.released
+    assert len(e.procs[0].stops) == 1
+    assert e.hub.slots.slot_for(IP) == slot
+    assert e.hub.slots.slot_for("192.0.2.99") == slot + 1
+    assert e.hub.get_hub(IP) is not ch

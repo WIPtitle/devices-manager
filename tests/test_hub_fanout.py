@@ -165,3 +165,58 @@ def test_feeder_takes_over_after_active_goes_stale_only_on_keyframe():
     hub.feed("live", b"".join(b2.stream(5)), clock())
     assert hub.active == "live"
     assert hub.counters["feeder_switches"] == 2
+
+
+def test_initial_gop_burst_does_not_count_against_the_subscriber_limit():
+    hub, clock = make_hub()
+    b = StreamBuilder()
+    hub.feed("rec_a", b"".join(b.psi()) + b"".join(b.frame(True)), clock())
+    block = b"".join(media_packet(VIDEO_PID, b.cc(VIDEO_PID)) for _ in range(348))
+    for _ in range(3 * 1024 * 1024 // len(block) + 1):
+        clock.advance(0.01)
+        hub.feed("rec_a", block, clock())
+    assert 2 * 1024 * 1024 < hub.gop_bytes <= GOP_MAX_BYTES and hub.gop_valid
+    sub = hub.subscribe(lambda: None)
+    items, reason = sub.drain()
+    assert reason is None and sum(len(x) for x in items) > SUBSCRIBER_MAX_BYTES
+    assert sub in hub.subs
+    clock.advance(0.01)
+    hub.feed("rec_a", block, clock())
+    assert sub.close_reason is None
+
+
+def test_concurrent_subscribe_unsubscribe_during_feeder_switches():
+    import threading
+    hub, clock = make_hub()
+    b1, b2 = StreamBuilder(), StreamBuilder()
+    stop = threading.Event()
+    errors = []
+
+    def feeder():
+        t = 0.0
+        try:
+            for i in range(300):
+                kind, b = ("rec_a", b1) if (i // 50) % 2 == 0 else ("rec_b", b2)
+                t += 0.01 if i % 50 else 2.0
+                hub.feed(kind, b"".join(b.stream(frames=5)), t)
+        except Exception as e:
+            errors.append(e)
+        finally:
+            stop.set()
+
+    def churn():
+        try:
+            while not stop.is_set():
+                s = hub.subscribe(lambda: None)
+                s.drain()
+                hub.unsubscribe(s)
+        except Exception as e:
+            errors.append(e)
+
+    clock.t = 0.0
+    threads = [threading.Thread(target=feeder)] + [threading.Thread(target=churn) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join(20) for t in threads]
+    assert not errors and not any(t.is_alive() for t in threads)
+    assert hub.counters["feeder_switches"] >= 5
+    assert hub.subs == set()

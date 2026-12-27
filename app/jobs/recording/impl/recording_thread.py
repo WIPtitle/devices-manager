@@ -1,6 +1,7 @@
 import collections
 import logging
 import os
+import queue
 import threading
 import subprocess
 import time
@@ -10,7 +11,7 @@ import numpy as np
 
 from app.models.camera import Camera
 from app.models.recording import Recording
-from app.services.streaming.live_hub import live_output_args
+from app.services.streaming.live_hub import RecorderToken, live_output_args
 from app.utils.redact import mask_credentials
 
 logger = logging.getLogger(__name__)
@@ -19,26 +20,56 @@ HUB_STARTED_TIMEOUT_S = 1.2
 HUB_STOPPED_TIMEOUT_S = 0.5
 
 
-def call_hub_bounded(fn, timeout_s: float, what: str, camera_ip: str):
-    box = []
+class HubHookWorker:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._queue = queue.SimpleQueue()
+        self._thread = None
+        self._wedged = False
 
-    def target():
+    def call(self, fn, timeout_s: float, label: str):
         try:
-            box.append((True, fn()))
-        except BaseException as e:
-            box.append((False, e))
+            with self._lock:
+                if self._wedged:
+                    logger.warning("live hub hook skipped (hub busy): %s", label)
+                    return None
+                if self._thread is None or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._run, daemon=True, name="live-hub-hooks")
+                    self._thread.start()
+            box = []
+            done = threading.Event()
+            self._queue.put((fn, box, done))
+            if not done.wait(timeout_s):
+                with self._lock:
+                    if not done.is_set():
+                        self._wedged = True
+                logger.warning("live hub hook timed out: %s", label)
+                return None
+            return box[0] if box else None
+        except BaseException:
+            return None
 
-    worker = threading.Thread(target=target, daemon=True, name=f"live-hook-{what}")
-    worker.start()
-    worker.join(timeout_s)
-    if not box:
-        logger.warning("live hub %s timed out for %s", what, camera_ip)
+    def _run(self):
+        while True:
+            fn, box, done = self._queue.get()
+            try:
+                box.append(fn())
+            except BaseException as e:
+                logger.warning("live hub hook failed: %s", type(e).__name__)
+            finally:
+                done.set()
+                with self._lock:
+                    self._wedged = False
+
+
+_hub_hooks = HubHookWorker()
+
+
+def call_hub_bounded(fn, timeout_s: float, what: str, camera_ip: str):
+    try:
+        return _hub_hooks.call(fn, timeout_s, f"{what} {camera_ip}")
+    except BaseException:
         return None
-    ok, value = box[0]
-    if not ok:
-        logger.warning("live hub %s failed for %s: %s", what, camera_ip, type(value).__name__)
-        return None
-    return value
 
 
 class FrameBuffer:
@@ -80,7 +111,7 @@ class RecordingThread(threading.Thread):
         super().__init__()
         self.live_hub = live_hub
         self.live_variant = live_variant
-        self._live_token = object()
+        self._live_token = RecorderToken()
         self._live_port = None
         self.camera = camera
         self.recording = recording
@@ -117,12 +148,13 @@ class RecordingThread(threading.Thread):
                 break
 
         self._segment_counter = existing
+        self._live_port = self._live_port_from_table()
 
     def run(self):
         self.running = True
-        self._live_port = self._live_port_granted_by_hub()
 
         try:
+            self._hub_recorder_started()
             while self.running:
                 try:
                     if not self._run_ffmpeg():
@@ -139,6 +171,7 @@ class RecordingThread(threading.Thread):
                         time.sleep(min(self.retry_delay, self.max_retry_delay))
                         self.retry_delay = min(self.retry_delay * 2, self.max_retry_delay)
         finally:
+            self._live_token.alive = False
             self._hub_recorder_stopped()
             self._merge_all_segments()
             self.merge_completed = True
@@ -150,13 +183,21 @@ class RecordingThread(threading.Thread):
                     print(f"Error calling recording completion callback: {mask_credentials(str(e))}")
 
 
-    def _live_port_granted_by_hub(self):
+    def _live_port_from_table(self):
         if self.live_hub is None:
             return None
-        port = call_hub_bounded(
+        try:
+            port = self.live_hub.recorder_port(self.camera.ip, self.live_variant)
+        except BaseException:
+            return None
+        return port if isinstance(port, int) else None
+
+    def _hub_recorder_started(self):
+        if self.live_hub is None:
+            return
+        call_hub_bounded(
             lambda: self.live_hub.recorder_started(self.recording.camera_ip, self._live_token, self.live_variant),
             HUB_STARTED_TIMEOUT_S, "recorder_started", self.recording.camera_ip)
-        return port if isinstance(port, int) else None
 
     def _hub_recorder_stopped(self):
         if self.live_hub is None:

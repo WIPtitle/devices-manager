@@ -1,17 +1,18 @@
 import collections
+import itertools
 import logging
 import os
-import re
+import queue
 import selectors
 import signal
 import socket
 import subprocess
 import threading
 import time
-import zlib
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Optional
+
+from app.utils.redact import mask_credentials
 
 logger = logging.getLogger("live_hub")
 
@@ -30,7 +31,8 @@ BACKOFF_MAX_S = 30.0
 BACKOFF_RESET_UPTIME_S = 20.0
 STOP_SIGINT_GRACE_S = 1.0
 HANDOVER_SIGINT_GRACE_S = 0.8
-LOG_DIR = "/tmp/live-hub"
+STDERR_TAIL_LINES = 20
+SPAWN_WAIT_S = 0.3
 
 PORT_BASE = 31000
 SLOT_COUNT = 500
@@ -41,8 +43,19 @@ VIDEO_STREAM_TYPES = (0x01, 0x02, 0x1B, 0x24)
 STATES = ("IDLE", "REC", "REC_GAP", "LIVE_STARTING", "LIVE", "LIVE_LINGER")
 
 
-def camera_slot(ip: str) -> int:
-    return zlib.crc32(ip.encode()) % SLOT_COUNT
+class SlotTable:
+    def __init__(self):
+        self._slots = {}
+        self._next = itertools.count()
+
+    def slot_for(self, ip: str) -> Optional[int]:
+        slot = self._slots.get(ip)
+        if slot is not None:
+            return slot
+        candidate = next(self._next)
+        if candidate >= SLOT_COUNT:
+            return None
+        return self._slots.setdefault(ip, candidate)
 
 
 def recorder_port(slot: int, variant: int) -> int:
@@ -75,13 +88,6 @@ def live_hub_enabled(value: Optional[str]) -> bool:
     if value is None:
         return True
     return value.strip().lower() not in ("0", "false", "no", "off")
-
-
-_RTSP_CREDENTIALS = re.compile(r"rtsp://\S*@")
-
-
-def mask_rtsp(text: str) -> str:
-    return _RTSP_CREDENTIALS.sub("rtsp://***@", text)
 
 
 class RateLimitedLog:
@@ -192,6 +198,59 @@ def first_keyframe_index(st: FeederState, d, n: int) -> int:
     return -1
 
 
+class RecorderToken:
+    def __init__(self):
+        self.alive = True
+
+
+class RecorderTokens:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active = set()
+        self._closed = collections.deque(maxlen=64)
+
+    def register(self, token) -> bool:
+        with self._lock:
+            if token in self._closed or getattr(token, "alive", True) is False:
+                return False
+            self._active.add(token)
+            return True
+
+    def release(self, token):
+        with self._lock:
+            self._closed.append(token)
+            self._active.discard(token)
+
+    def prune(self) -> bool:
+        with self._lock:
+            dead = [t for t in self._active if getattr(t, "alive", True) is False]
+            for t in dead:
+                self._active.discard(t)
+                self._closed.append(t)
+            return bool(dead)
+
+    def any(self) -> bool:
+        return bool(self._active)
+
+
+class DaemonPool:
+    def __init__(self, workers: int = 3):
+        self._queue = queue.SimpleQueue()
+        for i in range(workers):
+            threading.Thread(target=self._run, daemon=True, name="live-worker-%d" % i).start()
+
+    def submit(self, fn, *args):
+        self._queue.put((fn, args))
+
+    def _run(self):
+        while True:
+            fn, args = self._queue.get()
+            try:
+                fn(*args)
+            except Exception as e:
+                logger.warning("live hub worker error: %s", type(e).__name__)
+
+
 class Subscriber:
     def __init__(self, wake: Callable[[], None], max_bytes: int = SUBSCRIBER_MAX_BYTES):
         self._wake = wake
@@ -202,6 +261,16 @@ class Subscriber:
         self._wake_pending = False
         self.started = False
         self.close_reason = None
+
+    def push_initial(self, chunks):
+        with self._lock:
+            if self.close_reason is not None:
+                return
+            self._queue.extend(chunks)
+            notify = not self._wake_pending
+            self._wake_pending = True
+        if notify:
+            self._wake()
 
     def push(self, data: bytes) -> bool:
         with self._lock:
@@ -239,12 +308,21 @@ class Subscriber:
 
 
 class ManagedProcess:
-    def __init__(self, proc: subprocess.Popen, log_path: Optional[str] = None):
+    def __init__(self, proc: subprocess.Popen):
         self.proc = proc
-        self.log_path = log_path
         self._stop_lock = threading.Lock()
         self._stop_started = False
         self._stop_done = threading.Event()
+        self._tail = collections.deque(maxlen=STDERR_TAIL_LINES)
+        if proc.stderr is not None:
+            threading.Thread(target=self._drain_stderr, daemon=True, name="live-stderr").start()
+
+    def _drain_stderr(self):
+        try:
+            for raw in iter(self.proc.stderr.readline, b""):
+                self._tail.append(mask_credentials(raw.decode("utf-8", "replace").rstrip()))
+        except Exception:
+            pass
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -280,31 +358,16 @@ class ManagedProcess:
             self._stop_done.set()
 
     def log_tail(self, lines: int = 5) -> str:
-        if not self.log_path:
-            return ""
-        try:
-            with open(self.log_path, "rb") as f:
-                f.seek(0, os.SEEK_END)
-                f.seek(max(0, f.tell() - 2048))
-                text = f.read().decode("utf-8", "replace")
-        except OSError:
-            return ""
-        return mask_rtsp("\n".join(text.strip().splitlines()[-lines:]))
+        return "\n".join(list(self._tail)[-lines:])
 
 
 def spawn_live_only_ffmpeg(ip: str, rtsp_url: str, port: int) -> ManagedProcess:
-    os.makedirs(LOG_DIR, exist_ok=True)
-    log_path = os.path.join(LOG_DIR, "liveonly_%s.log" % re.sub(r"[^0-9A-Za-z._-]", "_", ip))
-    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        proc = subprocess.Popen(
-            live_only_cmd(rtsp_url, port),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=fd,
-            start_new_session=True,
-        )
-    finally:
-        os.close(fd)
-    return ManagedProcess(proc, log_path)
+    proc = subprocess.Popen(
+        live_only_cmd(rtsp_url, port),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    return ManagedProcess(proc)
 
 
 class UdpIngest:
@@ -381,10 +444,11 @@ class UdpIngest:
 
 
 class CameraHub:
-    def __init__(self, ip: str, slot: int, clock: Callable[[], float]):
+    def __init__(self, ip: str, slot: int, clock: Callable[[], float], tokens: Optional[RecorderTokens] = None):
         self.ip = ip
         self.slot = slot
         self.clock = clock
+        self.tokens = tokens if tokens is not None else RecorderTokens()
         self.ports = {
             "rec_a": recorder_port(slot, 0),
             "rec_b": recorder_port(slot, 1),
@@ -397,13 +461,14 @@ class CameraHub:
         self.feeders = {kind: FeederState() for kind in self.ports}
         self.active = None
         self.last_active_rx = None
+        self.last_rec_seen = None
         self.gop = []
         self.gop_bytes = 0
         self.gop_valid = False
-        self.recorders = set()
-        self.closed_tokens = collections.deque(maxlen=64)
         self.lo = None
         self.lo_started_at = None
+        self.spawning = False
+        self.released = False
         self.stopping = []
         self.backoff = None
         self.next_try = 0.0
@@ -415,6 +480,9 @@ class CameraHub:
     def feeding(self, now: float) -> bool:
         return self.active is not None and now - self.last_active_rx <= FEEDER_FRESH_S
 
+    def rec_feeding(self, now: float) -> bool:
+        return self.feeding(now) and self.active in REC_KINDS
+
     def feed(self, kind: str, data: bytes, now: float):
         n = len(data) // TS_PACKET
         with self.lock:
@@ -424,6 +492,8 @@ class CameraHub:
             st = self.feeders.get(kind)
             if st is None:
                 return
+            if kind in REC_KINDS:
+                self.last_rec_seen = now
             if self.feeding(now):
                 if kind != self.active:
                     self.counters["ignored_datagrams"] += 1
@@ -445,12 +515,11 @@ class CameraHub:
             if s.started:
                 s.close("feeder_switch")
                 self.subs.discard(s)
+                self.last_sub_gone = now
         self._invalidate_gop()
         st.reset_continuity()
         self.active = kind
         self.last_active_rx = now
-        if kind == LIVE_KIND:
-            self.backoff = None
 
     def _invalidate_gop(self):
         self.gop = []
@@ -514,14 +583,13 @@ class CameraHub:
                 if prefix is not None:
                     sub.started = True
                     self.counters["psi_prefixed"] += 1
-                    sub.push(prefix + b"".join(self.gop))
+                    sub.push_initial([prefix] + self.gop)
             self.subs.add(sub)
         return sub
 
     def unsubscribe(self, sub: Subscriber):
         with self.lock:
-            if sub in self.subs:
-                self.subs.discard(sub)
+            self.subs.discard(sub)
             self.last_sub_gone = self.clock()
         sub.close("unsubscribed")
 
@@ -533,11 +601,12 @@ class CameraHub:
             self._invalidate_gop()
 
     def compute_state(self, now: float) -> str:
-        feeding = self.feeding(now)
-        if self.recorders:
-            return "REC" if feeding and self.active in REC_KINDS else "REC_GAP"
-        if self.lo is not None:
-            if feeding and self.active == LIVE_KIND:
+        if self.rec_feeding(now):
+            return "REC"
+        if self.tokens.any():
+            return "REC_GAP"
+        if self.lo is not None or self.spawning:
+            if self.feeding(now) and self.active == LIVE_KIND:
                 return "LIVE" if self.subs else "LIVE_LINGER"
             return "LIVE_STARTING"
         if self.always_recording:
@@ -548,9 +617,8 @@ class CameraHub:
 
     def state_dict(self, now: float, always_recording: bool) -> dict:
         with self.lock:
-            feeding = self.feeding(now)
             feeder = "none"
-            if feeding:
+            if self.feeding(now):
                 feeder = "live" if self.active == LIVE_KIND else "rec"
             c = self.counters
             return {
@@ -590,15 +658,12 @@ class LiveHub:
         self.clock = clock
         self.process_factory = process_factory
         self.ingest_factory = ingest_factory
-        self._executor = None
-        if run_async is None:
-            self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="live-hub")
-            run_async = self._executor.submit
-        self._run_async = run_async
+        self.slots = SlotTable()
+        self._run_async = run_async if run_async is not None else DaemonPool().submit
         self._lock = threading.Lock()
         self._hubs = {}
-        self._slots = {}
-        self._stop = threading.Event()
+        self._creating = {}
+        self._tokens = {}
         self._monitor = None
         self._rl = RateLimitedLog()
 
@@ -606,45 +671,43 @@ class LiveHub:
         self._monitor = threading.Thread(target=self._monitor_loop, daemon=True, name="live-monitor")
         self._monitor.start()
 
-    def stop(self):
-        self._stop.set()
-        with self._lock:
-            hubs = list(self._hubs.values())
-        for hub in hubs:
-            hub.close_all("shutdown")
-            with hub.lock:
-                lo, hub.lo = hub.lo, None
-            if lo is not None:
-                lo.stop()
-            if hub.ingest is not None:
-                hub.ingest.close()
-        if self._executor is not None:
-            self._executor.shutdown(wait=False)
+    def recorder_port(self, ip: str, variant: int) -> Optional[int]:
+        slot = self.slots.slot_for(ip)
+        return None if slot is None else recorder_port(slot, variant)
+
+    def _tokens_for(self, ip: str) -> RecorderTokens:
+        tokens = self._tokens.get(ip)
+        if tokens is None:
+            tokens = self._tokens.setdefault(ip, RecorderTokens())
+        return tokens
 
     def get_hub(self, ip: str) -> Optional[CameraHub]:
+        hub = self._hubs.get(ip)
+        if hub is not None:
+            return hub
+        slot = self.slots.slot_for(ip)
+        if slot is None:
+            self._rl("slots", "live hub: camera port slots exhausted, live disabled for %s", ip)
+            return None
         with self._lock:
+            creation = self._creating.setdefault(ip, threading.Lock())
+        with creation:
             hub = self._hubs.get(ip)
             if hub is not None:
                 return hub
-            slot = camera_slot(ip)
-            owner = self._slots.get(slot)
-            if owner is not None and owner != ip:
-                self._rl("slot-" + ip, "live hub %s: port slot shared with another camera, live disabled", ip)
-                return None
-            hub = CameraHub(ip, slot, self.clock)
+            hub = CameraHub(ip, slot, self.clock, self._tokens_for(ip))
             ingest = self.ingest_factory(hub)
             if not ingest.bind():
                 return None
             hub.ingest = ingest
             ingest.start()
-            self._hubs[ip] = hub
-            self._slots[slot] = ip
+            with self._lock:
+                self._hubs[ip] = hub
             return hub
 
     def refresh_camera(self, ip: str) -> Optional[CameraInfo]:
         info = self.lookup(ip)
-        with self._lock:
-            hub = self._hubs.get(ip)
+        hub = self._hubs.get(ip)
         if hub is not None:
             with hub.lock:
                 hub.always_recording = None if info is None else info.always_recording
@@ -652,8 +715,7 @@ class LiveHub:
         return info
 
     def state(self, ip: str, info: CameraInfo) -> dict:
-        with self._lock:
-            hub = self._hubs.get(ip)
+        hub = self._hubs.get(ip)
         if hub is None:
             return idle_state_dict(info.always_recording)
         return hub.state_dict(self.clock(), info.always_recording)
@@ -667,54 +729,56 @@ class LiveHub:
         return sub
 
     def unsubscribe(self, ip: str, sub: Subscriber):
-        with self._lock:
-            hub = self._hubs.get(ip)
+        hub = self._hubs.get(ip)
         if hub is not None:
             hub.unsubscribe(sub)
 
     def camera_deleted(self, ip: str):
-        with self._lock:
-            hub = self._hubs.get(ip)
-        if hub is None:
-            return
-        hub.close_all("camera_deleted")
-        with hub.lock:
-            hub.always_recording = None
-        self._run_async(self._detach_and_stop, hub)
+        hub = self._hubs.get(ip)
+        if hub is not None:
+            self._release_hub(hub, "camera_deleted")
 
-    def recorder_started(self, ip: str, token, variant: int) -> Optional[int]:
+    def _release_hub(self, hub: CameraHub, reason: str):
+        with self._lock:
+            if self._hubs.get(hub.ip) is hub:
+                del self._hubs[hub.ip]
+        hub.close_all(reason)
+        with hub.lock:
+            hub.released = True
+            lo, hub.lo = hub.lo, None
+            if lo is not None:
+                hub.stopping.append(lo)
+        if hub.ingest is not None:
+            hub.ingest.close()
+        if lo is not None:
+            self._run_async(self._stop_and_forget, hub, lo, STOP_SIGINT_GRACE_S)
+
+    def recorder_started(self, ip: str, token, variant: int):
+        if not self._tokens_for(ip).register(token):
+            return
         hub = self.get_hub(ip)
         if hub is None:
-            return None
+            return
+        deadline = time.monotonic() + SPAWN_WAIT_S
+        while hub.spawning and time.monotonic() < deadline:
+            time.sleep(0.005)
         with hub.lock:
-            if token in hub.closed_tokens:
-                return None
-            hub.recorders.add(token)
             procs = ([hub.lo] if hub.lo is not None else []) + list(hub.stopping)
             if hub.lo is not None:
                 hub.stopping.append(hub.lo)
                 hub.lo = None
         for p in procs:
-            p.stop(HANDOVER_SIGINT_GRACE_S)
-        with hub.lock:
-            hub.stopping = [p for p in hub.stopping if p not in procs]
-        return recorder_port(hub.slot, variant)
+            self._stop_and_forget(hub, p, HANDOVER_SIGINT_GRACE_S)
 
     def recorder_stopped(self, ip: str, token):
-        with self._lock:
-            hub = self._hubs.get(ip)
-        if hub is None:
-            return
-        with hub.lock:
-            hub.closed_tokens.append(token)
-            hub.recorders.discard(token)
-            wanted = bool(hub.subs) and not hub.recorders
-        if wanted:
+        self._tokens_for(ip).release(token)
+        hub = self._hubs.get(ip)
+        if hub is not None and hub.subs:
             self._submit_decision(hub)
 
     def _submit_decision(self, hub: CameraHub):
         with hub.lock:
-            if hub.decision_pending:
+            if hub.decision_pending or hub.released:
                 return
             hub.decision_pending = True
         try:
@@ -733,13 +797,11 @@ class LiveHub:
                     hub.next_try = max(hub.next_try, self.clock() + BACKOFF_MIN_S)
                 return
             now = self.clock()
-            gone = info is None
             with hub.lock:
                 hub.cam_checked_at = now
-                hub.always_recording = None if gone else info.always_recording
-            if gone:
-                hub.close_all("camera_gone")
-                self._detach_and_stop(hub)
+                hub.always_recording = None if info is None else info.always_recording
+            if info is None:
+                self._release_hub(hub, "camera_gone")
             elif info.always_recording:
                 self._detach_and_stop(hub)
             else:
@@ -752,18 +814,34 @@ class LiveHub:
 
     def _spawn_if_wanted(self, hub: CameraHub, info: CameraInfo, now: float):
         with hub.lock:
-            if (not hub.subs or hub.recorders or hub.lo is not None or hub.stopping
-                    or now < hub.next_try):
+            if (not hub.subs or hub.tokens.any() or hub.rec_feeding(now) or hub.lo is not None
+                    or hub.spawning or hub.stopping or hub.released or now < hub.next_try):
                 return
-            try:
-                hub.lo = self.process_factory(hub.ip, info.rtsp_url, hub.ports[LIVE_KIND])
-            except Exception as e:
-                hub.lo = None
+            hub.spawning = True
+        proc = None
+        error = None
+        try:
+            proc = self.process_factory(hub.ip, info.rtsp_url, hub.ports[LIVE_KIND])
+        except Exception as e:
+            error = type(e).__name__
+        doomed = None
+        with hub.lock:
+            hub.spawning = False
+            if proc is None:
                 self._schedule_retry(hub, now, BACKOFF_RESET_UPTIME_S - 1)
-                self._rl("spawn-" + hub.ip, "live hub %s: live-only spawn failed: %s", hub.ip, type(e).__name__)
-                return
-            hub.lo_started_at = now
-            hub.counters["liveonly_starts"] += 1
+            else:
+                hub.counters["liveonly_starts"] += 1
+                hub.lo_started_at = now
+                hub.last_sub_gone = max(hub.last_sub_gone, now)
+                if hub.tokens.any() or hub.released:
+                    hub.stopping.append(proc)
+                    doomed = proc
+                else:
+                    hub.lo = proc
+        if error is not None:
+            self._rl("spawn-" + hub.ip, "live hub %s: live-only spawn failed: %s", hub.ip, error)
+        if doomed is not None:
+            self._stop_and_forget(hub, doomed, HANDOVER_SIGINT_GRACE_S)
 
     def _schedule_retry(self, hub: CameraHub, now: float, uptime: float):
         if uptime > BACKOFF_RESET_UPTIME_S or hub.backoff is None:
@@ -777,25 +855,31 @@ class LiveHub:
             lo, hub.lo = hub.lo, None
             if lo is not None:
                 hub.stopping.append(lo)
-        if lo is None:
-            return
+        if lo is not None:
+            self._stop_and_forget(hub, lo, STOP_SIGINT_GRACE_S)
+
+    def _stop_and_forget(self, hub: CameraHub, proc, grace: float):
         try:
-            lo.stop()
+            proc.stop(grace)
         finally:
             with hub.lock:
-                hub.stopping = [p for p in hub.stopping if p is not lo]
+                hub.stopping = [p for p in hub.stopping if p is not proc]
 
     def _monitor_loop(self):
-        while not self._stop.wait(MONITOR_TICK_S):
+        while True:
+            time.sleep(MONITOR_TICK_S)
             try:
                 self.tick()
             except Exception as e:
                 self._rl("monitor", "live hub monitor error: %s", type(e).__name__)
 
     def tick(self):
-        with self._lock:
-            hubs = list(self._hubs.values())
-        for hub in hubs:
+        for ip, tokens in list(self._tokens.items()):
+            if tokens.prune():
+                hub = self._hubs.get(ip)
+                if hub is not None and hub.subs:
+                    self._submit_decision(hub)
+        for hub in list(self._hubs.values()):
             try:
                 self._tick_hub(hub, self.clock())
             except Exception as e:
@@ -808,7 +892,7 @@ class LiveHub:
             self._rl("rx-dead-" + hub.ip, "live hub %s: rx thread was dead, restarted", hub.ip)
 
         exited = None
-        stop_idle = None
+        to_stop = None
         with hub.lock:
             if hub.gop_valid and not hub.feeding(now):
                 hub._invalidate_gop()
@@ -817,27 +901,22 @@ class LiveHub:
                 exited = lo
                 hub.lo = None
                 self._schedule_retry(hub, now, now - (hub.lo_started_at or now))
-            elif lo is not None and not hub.subs and now - hub.last_sub_gone >= LINGER_S:
-                stop_idle = lo
+            elif lo is not None and (
+                    (not hub.subs and now - hub.last_sub_gone >= LINGER_S)
+                    or (hub.last_rec_seen is not None and now - hub.last_rec_seen < FEEDER_FRESH_S)):
+                to_stop = lo
                 hub.stopping.append(lo)
                 hub.lo = None
             needs_check = ((bool(hub.subs) or hub.lo is not None)
                            and now - hub.cam_checked_at >= REVALIDATE_S)
-            needs_spawn = (bool(hub.subs) and not hub.recorders and hub.lo is None and not hub.stopping
-                           and now >= hub.next_try and hub.always_recording is not True)
+            needs_spawn = (bool(hub.subs) and not hub.tokens.any() and hub.lo is None and not hub.stopping
+                           and not hub.spawning and now >= hub.next_try and hub.always_recording is not True)
         if exited is not None:
             rc = exited.returncode
             if rc != 0:
                 logger.warning("live hub %s: live-only ffmpeg exited rc=%s: %s", hub.ip, rc,
                                exited.log_tail().replace("\n", " | "))
-        if stop_idle is not None:
-            self._run_async(self._stop_idle, hub, stop_idle)
+        if to_stop is not None:
+            self._run_async(self._stop_and_forget, hub, to_stop, STOP_SIGINT_GRACE_S)
         if needs_check or needs_spawn:
             self._submit_decision(hub)
-
-    def _stop_idle(self, hub: CameraHub, lo):
-        try:
-            lo.stop()
-        finally:
-            with hub.lock:
-                hub.stopping = [p for p in hub.stopping if p is not lo]

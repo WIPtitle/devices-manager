@@ -2,8 +2,8 @@ import pathlib
 
 import pytest
 
-from app.services.streaming.live_hub import (CameraHub, FeederState, first_keyframe_index, parse_ts_packet,
-                                              camera_slot, SLOT_COUNT)
+from app.services.streaming.live_hub import (CameraHub, FeederState, SLOT_COUNT, SlotTable, first_keyframe_index,
+                                              parse_ts_packet)
 from ts_helpers import (FakeClock, StreamBuilder, chunk, media_packet, pat_packet, pmt_packet, PMT_PID, VIDEO_PID,
                         TS)
 
@@ -105,6 +105,10 @@ def test_cc_errors_counted_but_duplicates_tolerated():
     assert hub.counters["cc_errors"] == 1
 
 
-def test_slot_is_stable_and_bounded():
-    assert camera_slot("192.168.1.107") == camera_slot("192.168.1.107")
-    assert all(0 <= camera_slot("10.0.0.%d" % i) < SLOT_COUNT for i in range(100))
+def test_slot_table_is_stable_unique_and_bounded():
+    t = SlotTable()
+    slots = [t.slot_for("10.0.%d.%d" % (i // 250, i % 250)) for i in range(SLOT_COUNT)]
+    assert slots == list(range(SLOT_COUNT))
+    assert t.slot_for("10.0.0.0") == 0
+    assert t.slot_for("203.0.113.1") is None
+    assert t.slot_for("203.0.113.1") is None

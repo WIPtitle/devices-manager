@@ -3,7 +3,7 @@ import socket
 import pytest
 import time
 
-from app.services.streaming.live_hub import CameraInfo, LiveHub, camera_slot, live_only_port
+from app.services.streaming.live_hub import CameraInfo, LiveHub, live_only_port
 from ts_helpers import StreamBuilder
 
 IP = "192.0.2.77"
@@ -25,7 +25,7 @@ def test_monitor_restarts_dead_rx_thread_and_subscribers_resume():
         ch = hub.get_hub(IP)
         assert ch is not None
         sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        target = ("127.0.0.1", live_only_port(camera_slot(IP)))
+        target = ("127.0.0.1", live_only_port(ch.slot))
         real_feed = ch.feed
 
         def dying_feed(*a):
@@ -49,4 +49,4 @@ def test_monitor_restarts_dead_rx_thread_and_subscribers_resume():
         assert ch.counters["datagrams"] == 1
         sender.close()
     finally:
-        hub.stop()
+        ch.ingest.close()

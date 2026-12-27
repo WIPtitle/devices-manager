@@ -126,7 +126,7 @@ class CameraRouter(RouterWrapper):
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
 
-            camera = self.camera_service.get_by_ip(ip)
+            camera = await asyncio.to_thread(self.camera_service.get_by_ip, ip)
 
             async def generate():
                 try:
