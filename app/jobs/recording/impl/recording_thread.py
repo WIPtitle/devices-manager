@@ -1,4 +1,5 @@
 import collections
+import logging
 import os
 import threading
 import subprocess
@@ -9,6 +10,34 @@ import numpy as np
 
 from app.models.camera import Camera
 from app.models.recording import Recording
+from app.services.streaming.live_hub import live_output_args
+
+logger = logging.getLogger(__name__)
+
+HUB_STARTED_TIMEOUT_S = 1.2
+HUB_STOPPED_TIMEOUT_S = 0.5
+
+
+def call_hub_bounded(fn, timeout_s: float, what: str, camera_ip: str):
+    box = []
+
+    def target():
+        try:
+            box.append((True, fn()))
+        except BaseException as e:
+            box.append((False, e))
+
+    worker = threading.Thread(target=target, daemon=True, name=f"live-hook-{what}")
+    worker.start()
+    worker.join(timeout_s)
+    if not box:
+        logger.warning("live hub %s timed out for %s", what, camera_ip)
+        return None
+    ok, value = box[0]
+    if not ok:
+        logger.warning("live hub %s failed for %s: %s", what, camera_ip, type(value).__name__)
+        return None
+    return value
 
 
 class FrameBuffer:
@@ -46,8 +75,12 @@ class RecordingThread(threading.Thread):
     DETECTION_HEIGHT = 360
 
     def __init__(self, camera: 'Camera', recording: 'Recording', segment_duration: int, on_completion_callback,
-                 frame_buffer: 'FrameBuffer | None' = None):
+                 frame_buffer: 'FrameBuffer | None' = None, live_hub=None, live_variant: int = 0):
         super().__init__()
+        self.live_hub = live_hub
+        self.live_variant = live_variant
+        self._live_token = object()
+        self._live_port = None
         self.camera = camera
         self.recording = recording
         self.segment_duration = segment_duration
@@ -86,6 +119,7 @@ class RecordingThread(threading.Thread):
 
     def run(self):
         self.running = True
+        self._live_port = self._live_port_granted_by_hub()
 
         try:
             while self.running:
@@ -104,6 +138,7 @@ class RecordingThread(threading.Thread):
                         time.sleep(min(self.retry_delay, self.max_retry_delay))
                         self.retry_delay = min(self.retry_delay * 2, self.max_retry_delay)
         finally:
+            self._hub_recorder_stopped()
             self._merge_all_segments()
             self.merge_completed = True
 
@@ -113,6 +148,21 @@ class RecordingThread(threading.Thread):
                 except Exception as e:
                     print(f"Error calling recording completion callback: {e}")
 
+
+    def _live_port_granted_by_hub(self):
+        if self.live_hub is None:
+            return None
+        port = call_hub_bounded(
+            lambda: self.live_hub.recorder_started(self.recording.camera_ip, self._live_token, self.live_variant),
+            HUB_STARTED_TIMEOUT_S, "recorder_started", self.recording.camera_ip)
+        return port if isinstance(port, int) else None
+
+    def _hub_recorder_stopped(self):
+        if self.live_hub is None:
+            return
+        call_hub_bounded(
+            lambda: self.live_hub.recorder_stopped(self.recording.camera_ip, self._live_token),
+            HUB_STOPPED_TIMEOUT_S, "recorder_stopped", self.recording.camera_ip)
 
     def _run_ffmpeg(self):
         try:
@@ -163,6 +213,9 @@ class RecordingThread(threading.Thread):
                     "-pix_fmt", "bgr24",
                     "pipe:1"
                 ])
+
+            if self._live_port is not None:
+                cmd.extend(live_output_args(self._live_port))
 
             # Use a temp file for stderr to avoid pipe buffer blocking FFmpeg
             stderr_path = os.path.join(

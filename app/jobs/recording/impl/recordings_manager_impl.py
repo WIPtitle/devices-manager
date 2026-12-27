@@ -27,7 +27,10 @@ def delete_file(file_path):
 
 
 class RecordingsManagerImpl(RecordingsManager):
-    def __init__(self, camera_repository: CameraRepository, recording_repository: RecordingRepository):
+    def __init__(self, camera_repository: CameraRepository, recording_repository: RecordingRepository,
+                 live_hub=None):
+        self.live_hub = live_hub
+        self._live_variants = {}
         self.camera_repository = camera_repository
         self.recording_repository = recording_repository
         self.active_recordings = {}
@@ -97,9 +100,13 @@ class RecordingsManagerImpl(RecordingsManager):
                 self._frame_buffers[camera.ip] = FrameBuffer()
             frame_buffer = self._frame_buffers[camera.ip]
 
+        with self.lock:
+            live_variant = self._live_variants.get(camera.ip, 1) ^ 1
+            self._live_variants[camera.ip] = live_variant
+
         thread = RecordingThread(
             camera, recording, segment_duration, self.on_recording_completed,
-            frame_buffer=frame_buffer,
+            frame_buffer=frame_buffer, live_hub=self.live_hub, live_variant=live_variant,
         )
         thread.start()
 
