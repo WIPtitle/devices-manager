@@ -68,7 +68,7 @@ class OkHub:
         self.stopped = []
 
     def recorder_port(self, ip, variant):
-        return 31000 + 2 * SLOT + variant
+        return 3000 + 2 * SLOT + variant
 
     def recorder_started(self, ip, token, variant):
         self.started.append((ip, variant))
@@ -138,7 +138,7 @@ def release_hub():
 
 def live_tail(variant=0):
     return ["-map", "0:v:0", "-c:v", "copy", "-f", "mpegts", "-muxdelay", "0", "-muxpreload", "0",
-            "-flush_packets", "1", f"udp://127.0.0.1:{31000 + 2 * SLOT + variant}?pkt_size=65424"]
+            "-flush_packets", "1", f"udp://127.0.0.1:{3000 + 2 * SLOT + variant}?pkt_size=65424"]
 
 
 @pytest.mark.parametrize("name,always", [("always", True), ("alarm", False)])

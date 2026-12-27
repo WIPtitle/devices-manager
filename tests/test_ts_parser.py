@@ -112,3 +112,11 @@ def test_slot_table_is_stable_unique_and_bounded():
     assert t.slot_for("10.0.0.0") == 0
     assert t.slot_for("203.0.113.1") is None
     assert t.slot_for("203.0.113.1") is None
+
+
+def test_hub_ports_are_below_ephemeral_rtp_range_and_distinct():
+    from app.services.streaming.live_hub import live_only_port, recorder_port
+    ports = [recorder_port(s, v) for s in range(SLOT_COUNT) for v in (0, 1)]
+    ports += [live_only_port(s) for s in range(SLOT_COUNT)]
+    assert len(ports) == len(set(ports)) == 3 * SLOT_COUNT
+    assert min(ports) > 1024 and max(ports) < 5000
