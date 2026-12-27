@@ -106,7 +106,10 @@ def send_bytes_range_requests(
         f.seek(start)
         while (pos := f.tell()) <= end:
             read_size = min(chunk_size, end + 1 - pos)
-            yield f.read(read_size)
+            data = f.read(read_size)
+            if not data:
+                break
+            yield data
 
 
 def _get_range_header(range_header: str, file_size: int) -> tuple[int, int]:
