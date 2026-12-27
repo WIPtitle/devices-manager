@@ -728,9 +728,12 @@ class LiveHub:
         self._submit_decision(hub)
         return sub
 
-    def unsubscribe(self, ip: str, sub: Subscriber):
+    def unsubscribe(self, ip: str, sub: Subscriber, dropped: bool = False):
         hub = self._hubs.get(ip)
         if hub is not None:
+            if dropped:
+                with hub.lock:
+                    hub.counters["subscriber_drops"] += 1
             hub.unsubscribe(sub)
 
     def camera_deleted(self, ip: str):

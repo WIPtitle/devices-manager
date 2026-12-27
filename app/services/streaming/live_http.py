@@ -62,6 +62,7 @@ class LiveTsResponse(Response):
         disconnected = asyncio.ensure_future(_wait_disconnect(receive))
         deadline = loop.time() + FIRST_DATA_TIMEOUT_S
         started = False
+        dropped = False
         last_data = loop.time()
         try:
             while True:
@@ -100,10 +101,11 @@ class LiveTsResponse(Response):
                 if disconnected.done():
                     return
         except asyncio.TimeoutError:
+            dropped = True
             logger.info("live %s: subscriber dropped (send timeout)", self.ip)
         finally:
             disconnected.cancel()
-            self.live_hub.unsubscribe(self.ip, sub)
+            self.live_hub.unsubscribe(self.ip, sub, dropped)
 
 
 def register_live_routes(router, live_hub, auth_client_provider):

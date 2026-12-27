@@ -95,6 +95,7 @@ def test_disconnect_while_waiting_unsubscribes_immediately():
 
     run_response(hub, io, steps)
     assert io.sent == [] and hub.get_hub(IP).subs == set()
+    assert hub.get_hub(IP).counters["subscriber_drops"] == 0
 
 
 def test_stuck_client_is_dropped_after_send_timeout(monkeypatch):
@@ -106,6 +107,7 @@ def test_stuck_client_is_dropped_after_send_timeout(monkeypatch):
     io.block_send = True
     run_response(hub, io, lambda task: asyncio.wait_for(task, 3))
     assert ch.subs == set()
+    assert ch.counters["subscriber_drops"] == 1
 
 
 def app_with_routes(live_hub, permissions=("ACCESS_RECORDINGS",)):
@@ -165,6 +167,7 @@ def test_started_subscriber_without_data_is_closed_cleanly_after_idle_window(mon
     assert io.sent[0]["status"] == 200
     assert io.sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
     assert ch.subs == set()
+    assert ch.counters["subscriber_drops"] == 0
 
 
 def test_data_within_the_idle_window_keeps_the_response_open(monkeypatch):
