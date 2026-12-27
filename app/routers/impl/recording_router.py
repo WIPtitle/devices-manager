@@ -1,3 +1,4 @@
+import asyncio
 from typing import Sequence
 from fastapi import Request, Query
 
@@ -25,7 +26,7 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.get_by_id(rec_id)
+            return await asyncio.to_thread(self.recording_service.get_by_id, rec_id)
 
         @self.router.delete("/{rec_id}")
         async def delete_recording_by_id(request: Request, rec_id: int) -> Recording:
@@ -33,7 +34,7 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.delete_by_id(rec_id)
+            return await asyncio.to_thread(self.recording_service.delete_by_id, rec_id)
 
         @self.router.delete("/")
         async def delete_recordings(request: Request) -> Sequence[Recording]:
@@ -41,7 +42,7 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.delete_all()
+            return await asyncio.to_thread(self.recording_service.delete_all)
 
         @self.router.get("/{rec_id}/stream")
         async def stream_recording(request: Request, rec_id: int):
@@ -51,7 +52,7 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.stream(request, rec_id)
+            return await asyncio.to_thread(self.recording_service.stream, request, rec_id)
 
         @self.router.get("/{rec_id}/download")
         async def download_recording(request: Request, rec_id: int):
@@ -61,7 +62,7 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.download(rec_id)
+            return await asyncio.to_thread(self.recording_service.download, rec_id)
 
         # Other endpoints
         @self.router.get("/", operation_id="get_all_recordings_with_slash")
@@ -76,4 +77,6 @@ class RecordingRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "ACCESS_RECORDINGS" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.recording_service.get_all_paginated(offset=offset, recording_type=rec_type, camera_ip=camera_ip)
+            return await asyncio.to_thread(
+                self.recording_service.get_all_paginated, offset=offset, recording_type=rec_type, camera_ip=camera_ip
+            )

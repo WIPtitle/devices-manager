@@ -1,3 +1,4 @@
+import asyncio
 from typing import Sequence, List
 from fastapi import Request
 from fastapi.responses import StreamingResponse
@@ -39,7 +40,7 @@ class SensorRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.sensor_service.create(Sensor.from_dto(sensor))
+            return await asyncio.to_thread(self.sensor_service.create, Sensor.from_dto(sensor))
 
         @self.router.put("/{sensor_id}")
         async def update_sensor(request: Request, sensor_id: str, sensor: Sensor) -> Sensor:
@@ -47,7 +48,7 @@ class SensorRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.sensor_service.update(sensor_id, sensor)
+            return await asyncio.to_thread(self.sensor_service.update, sensor_id, sensor)
 
         @self.router.delete("/{sensor_id}")
         async def delete_sensor_by_id(request: Request, sensor_id: str) -> Sensor:
@@ -55,7 +56,7 @@ class SensorRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.sensor_service.delete_by_id(sensor_id)
+            return await asyncio.to_thread(self.sensor_service.delete_by_id, sensor_id)
 
         @self.router.get("/{sensor_id}/status")
         def get_sensor_status_by_id(sensor_id: str) -> dict:

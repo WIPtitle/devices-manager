@@ -1,3 +1,4 @@
+import asyncio
 from typing import Sequence
 
 from fastapi import Request
@@ -33,7 +34,7 @@ class SystemConfigRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            self.system_config_service.update_config(key, body.value)
+            await asyncio.to_thread(self.system_config_service.update_config, key, body.value)
             return {"key": key, "value": body.value}
 
         # --- GPIO Servers ---
@@ -48,7 +49,7 @@ class SystemConfigRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.system_config_service.create_gpio_server(server)
+            return await asyncio.to_thread(self.system_config_service.create_gpio_server, server)
 
         @self.router.delete("/gpio-servers/{server_id}")
         async def delete_gpio_server(request: Request, server_id: int):
@@ -56,7 +57,7 @@ class SystemConfigRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            self.system_config_service.delete_gpio_server(server_id)
+            await asyncio.to_thread(self.system_config_service.delete_gpio_server, server_id)
             return {"deleted": True}
 
         # --- MP3 Servers ---
@@ -71,7 +72,7 @@ class SystemConfigRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.system_config_service.create_mp3_server(server)
+            return await asyncio.to_thread(self.system_config_service.create_mp3_server, server)
 
         @self.router.put("/mp3-servers/{server_id}")
         async def update_mp3_server(request: Request, server_id: int, server: Mp3Server):
@@ -80,7 +81,7 @@ class SystemConfigRouter(RouterWrapper):
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
             server.id = server_id
-            return self.system_config_service.update_mp3_server(server)
+            return await asyncio.to_thread(self.system_config_service.update_mp3_server, server)
 
         @self.router.delete("/mp3-servers/{server_id}")
         async def delete_mp3_server(request: Request, server_id: int):
@@ -88,5 +89,5 @@ class SystemConfigRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            self.system_config_service.delete_mp3_server(server_id)
+            await asyncio.to_thread(self.system_config_service.delete_mp3_server, server_id)
             return {"deleted": True}

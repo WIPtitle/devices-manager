@@ -1,3 +1,4 @@
+import asyncio
 import subprocess
 from typing import Sequence
 
@@ -36,7 +37,7 @@ class CameraRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.camera_service.create(Camera.from_dto(camera))
+            return await asyncio.to_thread(self.camera_service.create, Camera.from_dto(camera))
 
         @self.router.put("/{ip}")
         async def update_camera(request: Request, ip: str, camera: CameraInputDto) -> Camera:
@@ -49,7 +50,7 @@ class CameraRouter(RouterWrapper):
             if camera.ip != ip:
                 raise BadRequestException("IP in path does not match IP in request body")
 
-            return self.camera_service.update(Camera.from_dto(camera))
+            return await asyncio.to_thread(self.camera_service.update, Camera.from_dto(camera))
 
         @self.router.delete("/{ip}")
         async def delete_camera_by_ip(request: Request, ip: str) -> Camera:
@@ -58,7 +59,7 @@ class CameraRouter(RouterWrapper):
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
             stream_manager.cleanup_stream(ip)
-            camera = self.camera_service.delete_by_ip(ip)
+            camera = await asyncio.to_thread(self.camera_service.delete_by_ip, ip)
             if live_hub is not None:
                 live_hub.camera_deleted(ip)
             return camera
@@ -92,7 +93,9 @@ class CameraRouter(RouterWrapper):
                     "-q:v", "5",
                     "pipe:1",
                 ]
-                result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                result = await asyncio.to_thread(
+                    subprocess.run, cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15
+                )
                 if result.returncode != 0 or not result.stdout:
                     raise BadRequestException("Could not capture frame from camera")
                 return Response(content=result.stdout, media_type="image/jpeg")

@@ -46,7 +46,7 @@ class DeviceGroupRouter(RouterWrapper):
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
             device_group = DeviceGroup.from_dto(device_group_dto)
-            return self.device_group_service.create_device_group(device_group)
+            return await asyncio.to_thread(self.device_group_service.create_device_group, device_group)
 
         @self.router.put("/order")
         async def update_device_groups_order(request: Request, order: DeviceGroupOrderDto) -> Sequence[DeviceGroup]:
@@ -54,7 +54,7 @@ class DeviceGroupRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.update_device_groups_order(order.group_ids)
+            return await asyncio.to_thread(self.device_group_service.update_device_groups_order, order.group_ids)
 
         @self.router.get("/{group_id}")
         def get_device_group(group_id: int) -> DeviceGroup:
@@ -80,7 +80,9 @@ class DeviceGroupRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.update_device_group_sensors_by_id(group_id, sensor_links)
+            return await asyncio.to_thread(
+                self.device_group_service.update_device_group_sensors_by_id, group_id, sensor_links
+            )
 
         @self.router.get("/{group_id}/cameras")
         def get_device_group_cameras(group_id: int) -> Sequence[Camera]:
@@ -92,7 +94,9 @@ class DeviceGroupRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.update_device_group_cameras_by_id(group_id, camera_ips)
+            return await asyncio.to_thread(
+                self.device_group_service.update_device_group_cameras_by_id, group_id, camera_ips
+            )
 
         @self.router.delete("/{group_id}")
         async def delete_device_group(request: Request, group_id: int) -> DeviceGroup:
@@ -100,7 +104,7 @@ class DeviceGroupRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.delete_device_group(group_id)
+            return await asyncio.to_thread(self.device_group_service.delete_device_group, group_id)
 
         @self.router.put("/{group_id}")
         async def update_device_group(request: Request, group_id: int, group: DeviceGroup) -> DeviceGroup:
@@ -108,7 +112,7 @@ class DeviceGroupRouter(RouterWrapper):
             user = await self.auth_client.get_authenticated_user(token)
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
-            return self.device_group_service.update_device_group(group_id, group)
+            return await asyncio.to_thread(self.device_group_service.update_device_group, group_id, group)
 
         @self.router.get("/")
         @self.router.get("", operation_id="get_all_device_groups_without_slash")
