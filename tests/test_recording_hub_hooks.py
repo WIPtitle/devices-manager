@@ -320,3 +320,28 @@ def test_real_hub_under_contention_recorder_still_starts_with_live_output(monkey
     ("OFF", False), (" off ", False)])
 def test_env_flag(value, expected):
     assert live_hub_enabled(value) is expected
+
+
+@pytest.mark.parametrize("branch", ["stopped", "exited"])
+def test_ffmpeg_stderr_tail_is_masked_before_cut(monkeypatch, tmp_path, capsys, branch):
+    h = Harness(monkeypatch, tmp_path, True)
+    after_cut = "ecret@192.0.2.10:554/stream1"
+    noise = "x" * (500 - len(after_cut) - 1)
+    text = f"{'y' * 300}\nError opening input rtsp://user:s{after_cut} {noise}"
+
+    def popen(cmd, **kw):
+        kw["stderr"].write(text)
+        kw["stderr"].flush()
+        proc = FakeProc()
+        if branch == "stopped":
+            h.thread.running = False
+        else:
+            proc.poll = lambda: setattr(h.thread, "running", False) or 1
+        return proc
+
+    monkeypatch.setattr(rt.subprocess, "Popen", popen)
+    h.run()
+    out = capsys.readouterr().out
+    assert "FFmpeg" in out and "***@192.0.2.10" in out
+    for fragment in ("secret", "ecret", "user:"):
+        assert fragment not in out
