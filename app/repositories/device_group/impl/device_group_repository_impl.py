@@ -200,7 +200,7 @@ class DeviceGroupRepositoryImpl(DeviceGroupRepository):
                 raise BadRequestException(f"Unknown group ids: {sorted(unknown)}")
             listed = set(group_ids)
             final_order = list(group_ids) + [group_id for group_id in existing if group_id not in listed]
-            for position, group_id in enumerate(final_order):
+            for group_id, position in sorted((group_id, position) for position, group_id in enumerate(final_order)):
                 session.execute(update(DeviceGroup).where(DeviceGroup.id == group_id).values(position=position))
             session.commit()
         finally:

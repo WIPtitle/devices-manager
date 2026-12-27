@@ -58,7 +58,7 @@ class DeviceGroup(SQLModel, table=True):
     wait_to_fire_alarm: int
     status: DeviceGroupStatus
     arming_session_id: Optional[str] = Field(default=None)
-    position: int = Field(default=0)
+    position: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     sensors: List[Sensor] = Relationship(link_model=DeviceGroupSensorLink)
     cameras: List[Camera] = Relationship(link_model=DeviceGroupCameraLink)
 
