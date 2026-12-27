@@ -25,6 +25,11 @@ class SensorService(ABC):
         pass
 
     @abstractmethod
+    def get_cached_statuses(self) -> List[tuple]:
+        """Known sensor states as (sensor_id, 0|1), from memory only"""
+        pass
+
+    @abstractmethod
     def get_status_by_id(self, sensor_id: str) -> int:
         """Get sensor status: 0=LOW, 1=HIGH"""
         pass

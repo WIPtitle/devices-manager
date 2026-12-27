@@ -12,7 +12,7 @@ from app.services.device_group.device_group_service import DeviceGroupService
 from app.services.sensor.sensor_service import SensorService
 from app.utils.event_manager import event_manager
 
-KEEP_ALIVE_SECONDS = 20.0
+PING_SECONDS = 15.0
 
 
 def _format(name: str, data: dict) -> str:
@@ -31,13 +31,8 @@ class EventStreamRouter(RouterWrapper):
     def _read_snapshot(self) -> list:
         events = [("device-group-status", {"id": group.id, "status": group.status.value})
                   for group in self.device_group_service.get_all_device_groups()]
-        for sensor in self.sensor_service.get_all():
-            try:
-                status = self.sensor_service.get_status_by_id(sensor.id)
-            except Exception as e:
-                print(f"Snapshot: sensor {sensor.id} status unavailable: {e}")
-                continue
-            events.append(("sensor-status", {"id": sensor.id, "status": "HIGH" if status == 1 else "LOW"}))
+        for sensor_id, state in self.sensor_service.get_cached_statuses():
+            events.append(("sensor-status", {"id": sensor_id, "status": "HIGH" if state == 1 else "LOW"}))
         return events
 
     async def _stream(self):
@@ -46,12 +41,17 @@ class EventStreamRouter(RouterWrapper):
         try:
             for name, data in await asyncio.to_thread(self._read_snapshot):
                 yield _format(name, data)
+            yield _format("sync", {})
             while not subscriber.dropped:
-                try:
-                    name, data = await asyncio.wait_for(subscriber.queue.get(), timeout=KEEP_ALIVE_SECONDS)
-                    yield _format(name, data)
-                except asyncio.TimeoutError:
-                    yield ": keep-alive\n\n"
+                if not subscriber.pending:
+                    subscriber.wakeup.clear()
+                    try:
+                        await asyncio.wait_for(subscriber.wakeup.wait(), timeout=PING_SECONDS)
+                    except asyncio.TimeoutError:
+                        yield _format("ping", {})
+                        continue
+                name, data = subscriber.pop()
+                yield _format(name, data)
         finally:
             event_manager.close_stream(subscriber)
 

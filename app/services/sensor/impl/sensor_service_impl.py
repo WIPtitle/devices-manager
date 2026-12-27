@@ -68,6 +68,14 @@ class SensorServiceImpl(SensorService):
     def get_all(self) -> Sequence[Sensor]:
         return self.sensor_repository.find_all()
 
+    def get_cached_statuses(self) -> list:
+        statuses = []
+        for sensor in self.sensor_repository.find_all():
+            state = self.sensors_listener.get_cached_status_by_sensor(sensor)
+            if state is not None:
+                statuses.append((sensor.id, state))
+        return statuses
+
     def get_status_by_id(self, sensor_id: str) -> int:
         sensor = self.sensor_repository.find_by_id(sensor_id)
         return self.sensors_listener.get_status_by_sensor(sensor)

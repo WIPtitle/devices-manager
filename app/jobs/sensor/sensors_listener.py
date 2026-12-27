@@ -26,6 +26,11 @@ class SensorsListener:
         pass
 
     @abstractmethod
+    def get_cached_status_by_sensor(self, sensor: Sensor) -> int | None:
+        """Returns the last known state without any network access, or None"""
+        pass
+
+    @abstractmethod
     def get_available_servers(self) -> List[str]:
         """Get list of available GPIO monitor servers"""
         pass

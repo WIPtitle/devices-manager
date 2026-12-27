@@ -16,14 +16,22 @@ class Event:
     data: Any  # The new state/status
 
 
-STREAM_QUEUE_SIZE = 256
+STREAM_PENDING_LIMIT = 4096
 
 
 class StreamSubscriber:
     def __init__(self):
-        self.queue: asyncio.Queue = asyncio.Queue(maxsize=STREAM_QUEUE_SIZE)
+        self.pending: Dict[Any, Any] = {}
+        self.wakeup = asyncio.Event()
         self.dropped = False
         self.task: asyncio.Task | None = None
+
+    def push(self, name: str, data: dict):
+        self.pending[(name, data.get("id"))] = (name, data)
+        self.wakeup.set()
+
+    def pop(self):
+        return self.pending.pop(next(iter(self.pending)))
 
 
 class EventManager:
@@ -59,18 +67,15 @@ class EventManager:
     def close_stream(self, subscriber: StreamSubscriber):
         self._stream_subscribers.discard(subscriber)
 
-    def stream_subscriber_count(self) -> int:
-        return len(self._stream_subscribers)
-
     def _broadcast(self, name: str, data: dict):
         for subscriber in list(self._stream_subscribers):
             try:
-                subscriber.queue.put_nowait((name, data))
-            except asyncio.QueueFull:
-                self._stream_subscribers.discard(subscriber)
-                subscriber.dropped = True
-                if subscriber.task is not None:
-                    subscriber.task.cancel()
+                subscriber.push(name, data)
+                if len(subscriber.pending) > STREAM_PENDING_LIMIT:
+                    self._stream_subscribers.discard(subscriber)
+                    subscriber.dropped = True
+                    if subscriber.task is not None:
+                        subscriber.task.cancel()
             except Exception as e:
                 print(f"Stream broadcast failed: {e}")
 
