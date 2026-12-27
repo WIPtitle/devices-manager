@@ -18,6 +18,7 @@ from app.models.device_group import (
     DeviceGroupSensorLinkInputDto,
 )
 from app.models.enums.device_group_status import DeviceGroupStatus
+from app.routers.auth_guard import require_login, require_login_stream
 from app.routers.router_wrapper import RouterWrapper
 from app.services.device_group.device_group_service import DeviceGroupService
 
@@ -57,21 +58,26 @@ class DeviceGroupRouter(RouterWrapper):
             return await asyncio.to_thread(self.device_group_service.update_device_groups_order, order.group_ids)
 
         @self.router.get("/{group_id}")
-        def get_device_group(group_id: int) -> DeviceGroup:
-            return self.device_group_service.get_device_group_by_id(group_id)
+        async def get_device_group(request: Request, group_id: int) -> DeviceGroup:
+            await require_login(self.auth_client, request)
+            return await asyncio.to_thread(self.device_group_service.get_device_group_by_id, group_id)
 
         @self.router.get("/{group_id}/status")
-        def get_device_group_status(group_id: int) -> DeviceGroupStatus:
-            return self.device_group_service.get_device_group_by_id(group_id).status
+        async def get_device_group_status(request: Request, group_id: int) -> DeviceGroupStatus:
+            await require_login(self.auth_client, request)
+            group = await asyncio.to_thread(self.device_group_service.get_device_group_by_id, group_id)
+            return group.status
 
         @self.router.get("/{group_id}/status/stream")
-        async def get_device_group_status_stream(group_id: int) -> StreamingResponse:
+        async def get_device_group_status_stream(request: Request, group_id: int) -> StreamingResponse:
+            await require_login_stream(self.auth_client, request)
             return StreamingResponse(self.device_group_service.get_device_group_status_stream_by_id(group_id),
                                    media_type="text/event-stream")
 
         @self.router.get("/{group_id}/sensors")
-        def get_device_group_sensors(group_id: int) -> Sequence[DeviceGroupSensorDto]:
-            return self.device_group_service.get_device_group_sensors_by_id(group_id)
+        async def get_device_group_sensors(request: Request, group_id: int) -> Sequence[DeviceGroupSensorDto]:
+            await require_login(self.auth_client, request)
+            return await asyncio.to_thread(self.device_group_service.get_device_group_sensors_by_id, group_id)
 
         @self.router.put("/{group_id}/sensors")
         async def update_device_group_sensors(request: Request, group_id: int,
@@ -85,8 +91,9 @@ class DeviceGroupRouter(RouterWrapper):
             )
 
         @self.router.get("/{group_id}/cameras")
-        def get_device_group_cameras(group_id: int) -> Sequence[Camera]:
-            return self.device_group_service.get_device_group_cameras_by_id(group_id)
+        async def get_device_group_cameras(request: Request, group_id: int) -> Sequence[Camera]:
+            await require_login(self.auth_client, request)
+            return await asyncio.to_thread(self.device_group_service.get_device_group_cameras_by_id, group_id)
 
         @self.router.put("/{group_id}/cameras")
         async def update_device_group_cameras(request: Request, group_id: int, camera_ips: Sequence[str]) -> Sequence[Camera]:
@@ -116,8 +123,9 @@ class DeviceGroupRouter(RouterWrapper):
 
         @self.router.get("/")
         @self.router.get("", operation_id="get_all_device_groups_without_slash")
-        def get_all_device_groups() -> Sequence[DeviceGroup]:
-            return self.device_group_service.get_all_device_groups()
+        async def get_all_device_groups(request: Request) -> Sequence[DeviceGroup]:
+            await require_login(self.auth_client, request)
+            return await asyncio.to_thread(self.device_group_service.get_all_device_groups)
 
         @self.router.post("/{group_id}/start-listening")
         async def start_listening(request: Request, group_id: int):
