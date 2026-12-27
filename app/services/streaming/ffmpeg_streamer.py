@@ -1,8 +1,11 @@
 import asyncio
+import contextlib
 import logging
 from typing import AsyncGenerator
 
 logger = logging.getLogger(__name__)
+
+KILL_GRACE_S = 2.0
 
 
 class FFmpegStreamer:
@@ -31,11 +34,12 @@ class FFmpegStreamer:
             stderr=asyncio.subprocess.DEVNULL
         )
 
+        process = self.process
         self.running = True
 
         try:
             while self.running:
-                chunk = await self.process.stdout.read(65536)
+                chunk = await process.stdout.read(65536)
                 if not chunk:
                     break
                 yield chunk
@@ -44,14 +48,37 @@ class FFmpegStreamer:
             logger.error(f"Stream error for {self.camera.ip}: {e}")
         finally:
             self.cleanup()
+            await self._reap(process)
 
     def cleanup(self):
         self.running = False
-        if self.process:
+        process = self.process
+        if process is None or process.returncode is not None:
+            return
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            return
+        try:
+            asyncio.get_running_loop().call_later(KILL_GRACE_S, self._kill, process)
+        except RuntimeError:
+            self._kill(process)
+
+    @staticmethod
+    def _kill(process):
+        if process.returncode is None:
             try:
-                self.process.terminate()
-            except:
+                process.kill()
+            except ProcessLookupError:
                 pass
+
+    async def _reap(self, process):
+        try:
+            await asyncio.wait_for(process.wait(), KILL_GRACE_S)
+        except asyncio.TimeoutError:
+            self._kill(process)
+            await process.wait()
+        if self.process is process:
             self.process = None
 
 
@@ -69,8 +96,9 @@ class FFmpegStreamManager:
         self.streamers[stream_key] = streamer
 
         try:
-            async for chunk in streamer.generate_stream():
-                yield chunk
+            async with contextlib.aclosing(streamer.generate_stream()) as chunks:
+                async for chunk in chunks:
+                    yield chunk
         finally:
             if stream_key in self.streamers and self.streamers[stream_key] == streamer:
                 del self.streamers[stream_key]
