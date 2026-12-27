@@ -48,6 +48,10 @@ class DeviceGroupService(ABC):
         pass
 
     @abstractmethod
+    def update_device_groups_order(self, group_ids: Sequence[int]) -> Sequence[DeviceGroup]:
+        pass
+
+    @abstractmethod
     def start_listening(self, group_id: int) -> DeviceGroup:
         pass
 

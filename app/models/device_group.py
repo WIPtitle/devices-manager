@@ -11,6 +11,10 @@ class DeviceGroupInputDto(SQLModel):
     wait_to_fire_alarm: int
 
 
+class DeviceGroupOrderDto(SQLModel):
+    group_ids: List[int]
+
+
 class DeviceGroupSensorLink(SQLModel, table=True):
     device_group_id: int = Field(foreign_key="devicegroup.id", primary_key=True)
     sensor_id: str = Field(foreign_key="sensor.id", primary_key=True)
@@ -54,6 +58,7 @@ class DeviceGroup(SQLModel, table=True):
     wait_to_fire_alarm: int
     status: DeviceGroupStatus
     arming_session_id: Optional[str] = Field(default=None)
+    position: int = Field(default=0)
     sensors: List[Sensor] = Relationship(link_model=DeviceGroupSensorLink)
     cameras: List[Camera] = Relationship(link_model=DeviceGroupCameraLink)
 

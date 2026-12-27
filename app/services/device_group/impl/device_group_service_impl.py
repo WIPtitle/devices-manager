@@ -152,6 +152,9 @@ class DeviceGroupServiceImpl(DeviceGroupService):
     def get_all_device_groups(self) -> Sequence[DeviceGroup]:
         return self.device_group_repository.find_all_devices_groups()
 
+    def update_device_groups_order(self, group_ids: Sequence[int]) -> Sequence[DeviceGroup]:
+        return self.device_group_repository.update_device_groups_order(group_ids)
+
     def start_listening(self, group_id: int) -> DeviceGroup:
         group = self.get_device_group_by_id(group_id)
         if group.status != DeviceGroupStatus.IDLE:

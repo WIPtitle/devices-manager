@@ -13,6 +13,7 @@ from app.models.camera import Camera
 from app.models.device_group import (
     DeviceGroup,
     DeviceGroupInputDto,
+    DeviceGroupOrderDto,
     DeviceGroupSensorDto,
     DeviceGroupSensorLinkInputDto,
 )
@@ -46,6 +47,14 @@ class DeviceGroupRouter(RouterWrapper):
                 raise AuthorizationException("Not authorized")
             device_group = DeviceGroup.from_dto(device_group_dto)
             return self.device_group_service.create_device_group(device_group)
+
+        @self.router.put("/order")
+        async def update_device_groups_order(request: Request, order: DeviceGroupOrderDto) -> Sequence[DeviceGroup]:
+            token = request.headers.get("Authorization")
+            user = await self.auth_client.get_authenticated_user(token)
+            if user is None:
+                raise AuthorizationException("Not authorized")
+            return self.device_group_service.update_device_groups_order(order.group_ids)
 
         @self.router.get("/{group_id}")
         def get_device_group(group_id: int) -> DeviceGroup:

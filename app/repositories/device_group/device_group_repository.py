@@ -52,6 +52,10 @@ class DeviceGroupRepository(ABC):
         pass
 
     @abstractmethod
+    def update_device_groups_order(self, group_ids: Sequence[int]) -> Sequence[DeviceGroup]:
+        pass
+
+    @abstractmethod
     def find_listening_device_group(self) -> DeviceGroup:
         pass
 

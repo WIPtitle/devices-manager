@@ -1,6 +1,8 @@
 from typing import Sequence
+from sqlalchemy import func, update
 from sqlmodel import select
 
+from app.exceptions.bad_request_exception import BadRequestException
 from app.exceptions.not_found_exception import NotFoundException
 from app.models.camera import Camera
 from app.models.device_group import (
@@ -20,6 +22,8 @@ class DeviceGroupRepositoryImpl(DeviceGroupRepository):
 
     def create_device_group(self, device_group: DeviceGroup):
         session = self.database_connector.get_new_session()
+        max_position = session.exec(select(func.max(DeviceGroup.position))).first()
+        device_group.position = 0 if max_position is None else max_position + 1
         session.add(device_group)
         session.commit()
         session.refresh(device_group)
@@ -177,11 +181,31 @@ class DeviceGroupRepositoryImpl(DeviceGroupRepository):
         return cameras
 
     def find_all_devices_groups(self) -> Sequence[DeviceGroup]:
-        statement = select(DeviceGroup)
+        statement = select(DeviceGroup).order_by(DeviceGroup.position, DeviceGroup.id)
         session = self.database_connector.get_new_session()
         device_groups = session.exec(statement).unique().all()
         session.close()
         return device_groups
+
+    def update_device_groups_order(self, group_ids: Sequence[int]) -> Sequence[DeviceGroup]:
+        session = self.database_connector.get_new_session()
+        try:
+            existing = session.exec(
+                select(DeviceGroup.id).order_by(DeviceGroup.position, DeviceGroup.id)
+            ).all()
+            if len(set(group_ids)) != len(group_ids):
+                raise BadRequestException("Duplicate group ids in order")
+            unknown = set(group_ids) - set(existing)
+            if unknown:
+                raise BadRequestException(f"Unknown group ids: {sorted(unknown)}")
+            listed = set(group_ids)
+            final_order = list(group_ids) + [group_id for group_id in existing if group_id not in listed]
+            for position, group_id in enumerate(final_order):
+                session.execute(update(DeviceGroup).where(DeviceGroup.id == group_id).values(position=position))
+            session.commit()
+        finally:
+            session.close()
+        return self.find_all_devices_groups()
 
     def find_listening_device_group(self) -> DeviceGroup:
         statement = select(DeviceGroup).where(DeviceGroup.status == DeviceGroupStatus.LISTENING)
