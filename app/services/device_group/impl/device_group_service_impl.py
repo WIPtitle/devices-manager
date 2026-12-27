@@ -86,12 +86,15 @@ class DeviceGroupServiceImpl(DeviceGroupService):
         group = self.device_group_repository.create_device_group(device_group)
         # Publish initial state for new group
         event_manager.publish_device_group_event_sync(group.id, group.status.value)
+        event_manager.publish_device_groups_changed_sync()
         return group
 
     def delete_device_group(self, group_id: int):
         if self.device_group_repository.find_device_group_by_id(group_id).status != DeviceGroupStatus.IDLE:
             raise BadRequestException("Can't delete while not idle")
-        return self.device_group_repository.delete_device_group(group_id)
+        deleted = self.device_group_repository.delete_device_group(group_id)
+        event_manager.publish_device_groups_changed_sync()
+        return deleted
 
     def update_device_group(self, group_id: int, group: DeviceGroup) -> DeviceGroup:
         if group_id != group.id:
@@ -104,6 +107,7 @@ class DeviceGroupServiceImpl(DeviceGroupService):
         updated_group = self.device_group_repository.update_device_group(group)
         # Publish status change event if status changed
         event_manager.publish_device_group_event_sync(group_id, updated_group.status.value)
+        event_manager.publish_device_groups_changed_sync()
         return updated_group
 
     def get_device_group_by_id(self, group_id: int) -> DeviceGroup:
@@ -139,7 +143,9 @@ class DeviceGroupServiceImpl(DeviceGroupService):
                                           sensor_links: Sequence[DeviceGroupSensorLinkInputDto]) -> Sequence[DeviceGroupSensorDto]:
         if self.device_group_repository.find_device_group_by_id(group_id).status != DeviceGroupStatus.IDLE:
             raise BadRequestException("Can't update while not idle")
-        return self.device_group_repository.update_device_group_sensors_by_id(group_id, sensor_links)
+        sensors = self.device_group_repository.update_device_group_sensors_by_id(group_id, sensor_links)
+        event_manager.publish_device_groups_changed_sync()
+        return sensors
 
     def get_device_group_cameras_by_id(self, group_id: int) -> Sequence[Camera]:
         return self.device_group_repository.find_device_group_cameras_by_id(group_id)
@@ -147,13 +153,17 @@ class DeviceGroupServiceImpl(DeviceGroupService):
     def update_device_group_cameras_by_id(self, group_id: int, camera_ips: Sequence[str]) -> Sequence[Camera]:
         if self.device_group_repository.find_device_group_by_id(group_id).status != DeviceGroupStatus.IDLE:
             raise BadRequestException("Can't update while not idle")
-        return self.device_group_repository.update_device_group_cameras_by_id(group_id, camera_ips)
+        cameras = self.device_group_repository.update_device_group_cameras_by_id(group_id, camera_ips)
+        event_manager.publish_device_groups_changed_sync()
+        return cameras
 
     def get_all_device_groups(self) -> Sequence[DeviceGroup]:
         return self.device_group_repository.find_all_devices_groups()
 
     def update_device_groups_order(self, group_ids: Sequence[int]) -> Sequence[DeviceGroup]:
-        return self.device_group_repository.update_device_groups_order(group_ids)
+        groups = self.device_group_repository.update_device_groups_order(group_ids)
+        event_manager.publish_device_groups_changed_sync()
+        return groups
 
     def start_listening(self, group_id: int) -> DeviceGroup:
         group = self.get_device_group_by_id(group_id)
