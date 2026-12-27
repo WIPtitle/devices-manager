@@ -15,6 +15,9 @@ from app.repositories.recording.recording_repository import RecordingRepository
 from app.utils.delayed_execution import delay_execution
 
 
+STALE_STDERR_LOG_SECONDS = 7 * 24 * 3600
+
+
 def delete_file(file_path):
     try:
         os.remove(file_path)
@@ -302,6 +305,19 @@ class RecordingsManagerImpl(RecordingsManager):
                 for filename in files:
                     # Skip temporary files
                     if filename.startswith('.concat_') or filename.endswith('.tmp.mkv'):
+                        continue
+
+                    if filename.startswith('.ffmpeg_stderr_'):
+                        stderr_path = os.path.join(recordings_path, filename)
+                        try:
+                            if time.time() - os.path.getmtime(stderr_path) > STALE_STDERR_LOG_SECONDS:
+                                os.remove(stderr_path)
+                                deleted_count += 1
+                                print(f"Deleted stale ffmpeg stderr log: {stderr_path}")
+                        except FileNotFoundError:
+                            pass
+                        except Exception as e:
+                            print(f"Error deleting stale ffmpeg stderr log {stderr_path}: {e}")
                         continue
 
                     # Extract base name (handle segments like file_000.mkv, file_001.mkv)
