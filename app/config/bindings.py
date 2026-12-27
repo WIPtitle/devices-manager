@@ -10,6 +10,7 @@ from app.clients.auth_client import AuthClient
 from app.clients.gpio_monitor_client import GpioMonitorClient
 from app.database.database_connector import DatabaseConnector
 from app.database.impl.database_connector_impl import DatabaseConnectorImpl
+from app.exceptions.not_found_exception import NotFoundException
 from app.exceptions.not_implemented_exception import NotImplementedException
 from app.jobs.alarm.alarm_manager import AlarmManager
 from app.jobs.alarm.impl.alarm_manager_impl import AlarmManagerImpl
@@ -37,6 +38,7 @@ from app.services.recording.impl.recording_service_impl import RecordingServiceI
 from app.services.recording.recording_service import RecordingService
 from app.services.sensor.impl.sensor_service_impl import SensorServiceImpl
 from app.services.sensor.sensor_service import SensorService
+from app.services.streaming.live_hub import CameraInfo, LiveHub, live_hub_enabled
 from app.services.system_config.impl.system_config_service_impl import SystemConfigServiceImpl
 from app.services.system_config.system_config_service import SystemConfigService
 from app.utils.event_manager import event_manager, EventManager
@@ -92,11 +94,23 @@ sensor_repository = SensorRepositoryImpl(database_connector=database_connector)
 recording_repository = RecordingRepositoryImpl(database_connector=database_connector)
 device_group_repository = DeviceGroupRepositoryImpl(database_connector=database_connector)
 
+def _live_camera_lookup(ip):
+    try:
+        camera = camera_repository.find_by_ip(ip)
+    except NotFoundException:
+        return None
+    return CameraInfo(ip=camera.ip, rtsp_url=camera.rtsp_url(), always_recording=camera.always_recording)
+
+
+live_hub = LiveHub(_live_camera_lookup) if live_hub_enabled(os.environ.get("LIVE_HUB_ENABLED")) else None
+if live_hub is not None:
+    live_hub.start()
+
 # Read recording durations from DB
 _alarm_duration = system_config_repository.get_config("alarm_recording_duration_seconds")
 _always_duration = system_config_repository.get_config("always_recording_duration_seconds")
 
-recording_manager = RecordingsManagerImpl(camera_repository, recording_repository)
+recording_manager = RecordingsManagerImpl(camera_repository, recording_repository, live_hub=live_hub)
 # Override config from DB if available
 if _alarm_duration:
     recording_manager.alarm_recording_duration = int(_alarm_duration)

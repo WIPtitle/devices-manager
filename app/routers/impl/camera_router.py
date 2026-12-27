@@ -5,13 +5,14 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 
 from app.clients.auth_client import AuthClient
-from app.config.bindings import inject
+from app.config.bindings import inject, live_hub
 from app.exceptions.authorization_exception import AuthorizationException
 from app.exceptions.bad_request_exception import BadRequestException
 from app.models.camera import Camera, CameraInputDto
 from app.routers.router_wrapper import RouterWrapper
 from app.services.camera.camera_service import CameraService
 from app.services.streaming.ffmpeg_streamer import FFmpegStreamManager
+from app.services.streaming.live_http import register_live_routes
 
 stream_manager = FFmpegStreamManager()
 
@@ -57,7 +58,10 @@ class CameraRouter(RouterWrapper):
             if user is None or "MODIFY_DEVICES" not in user.permissions:
                 raise AuthorizationException("Not authorized")
             stream_manager.cleanup_stream(ip)
-            return self.camera_service.delete_by_ip(ip)
+            camera = self.camera_service.delete_by_ip(ip)
+            if live_hub is not None:
+                live_hub.camera_deleted(ip)
+            return camera
 
         @self.router.get("/")
         def get_all_cameras() -> Sequence[Camera]:
@@ -98,6 +102,8 @@ class CameraRouter(RouterWrapper):
                 raise
             except Exception as e:
                 raise BadRequestException(f"Snapshot failed: {e}")
+
+        register_live_routes(self.router, live_hub, lambda: self.auth_client)
 
         @self.router.get("/{ip}/stream")
         async def get_camera_stream_by_ip(request: Request, ip: str):
