@@ -153,3 +153,73 @@ def test_routes_auth_and_unknown_camera_and_state():
     body = r.json()
     assert body["enabled"] is True and body["state"] == "REC_GAP" and body["feeder"] == "none"
     assert body["always_recording"] is True and body["last_rx_age_s"] is None
+
+
+def test_started_subscriber_without_data_is_closed_cleanly_after_idle_window(monkeypatch):
+    monkeypatch.setattr(live_http, "IDLE_CLOSE_S", 0.4)
+    hub, clock = make_hub(always=True)
+    ch = hub.get_hub(IP)
+    ch.feed("rec_a", b"".join(StreamBuilder().stream(5)), clock())
+    io = Asgi()
+    run_response(hub, io, lambda task: asyncio.wait_for(task, 3))
+    assert io.sent[0]["status"] == 200
+    assert io.sent[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
+    assert ch.subs == set()
+
+
+def test_data_within_the_idle_window_keeps_the_response_open(monkeypatch):
+    monkeypatch.setattr(live_http, "IDLE_CLOSE_S", 0.5)
+    hub, clock = make_hub(always=True)
+    ch = hub.get_hub(IP)
+    b = StreamBuilder()
+    ch.feed("rec_a", b"".join(b.stream(5)), clock())
+    io = Asgi()
+
+    async def steps(task):
+        for _ in range(6):
+            await asyncio.sleep(0.2)
+            ch.feed("rec_a", b"".join(b.frame(False)), clock())
+        assert not task.done()
+        await asyncio.wait_for(task, 3)
+
+    run_response(hub, io, steps)
+    assert len(io.sent) >= 7 and io.sent[-1]["more_body"] is False
+
+
+def test_idle_close_of_last_subscriber_stops_live_only_respawns(monkeypatch):
+    monkeypatch.setattr(live_http, "IDLE_CLOSE_S", 0.3)
+    monkeypatch.setattr(live_http, "FIRST_DATA_TIMEOUT_S", 0.3)
+    clock = FakeClock()
+    spawned = []
+
+    class Dead:
+        returncode = 1
+
+        def alive(self):
+            return False
+
+        def stop(self, grace=1.0):
+            pass
+
+        def log_tail(self, lines=5):
+            return ""
+
+    def factory(*a):
+        spawned.append(clock())
+        return Dead()
+
+    info = CameraInfo(IP, "rtsp://u:p@h/s", False)
+    hub = LiveHub(lambda ip: info, clock=clock, ingest_factory=NullIngest, process_factory=factory,
+                  run_async=lambda fn, *a: fn(*a))
+    io = Asgi()
+    run_response(hub, io, lambda task: asyncio.wait_for(task, 3))
+    assert io.sent[0]["status"] == 503
+    assert hub.get_hub(IP).subs == set()
+    for _ in range(200):
+        clock.advance(0.5)
+        hub.tick()
+    after_close = len(spawned)
+    for _ in range(200):
+        clock.advance(0.5)
+        hub.tick()
+    assert len(spawned) == after_close <= 2

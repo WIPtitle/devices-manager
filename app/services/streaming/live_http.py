@@ -11,6 +11,7 @@ logger = logging.getLogger("live_hub")
 
 FIRST_DATA_TIMEOUT_S = 8.0
 SEND_TIMEOUT_S = 8.0
+IDLE_CLOSE_S = 10.0
 
 _TS_HEADERS = [
     (b"content-type", b"video/mp2t"),
@@ -61,6 +62,7 @@ class LiveTsResponse(Response):
         disconnected = asyncio.ensure_future(_wait_disconnect(receive))
         deadline = loop.time() + FIRST_DATA_TIMEOUT_S
         started = False
+        last_data = loop.time()
         try:
             while True:
                 wakeup.clear()
@@ -70,6 +72,7 @@ class LiveTsResponse(Response):
                         await _send(send, {"type": "http.response.start", "status": 200, "headers": _TS_HEADERS})
                         started = True
                     await _send(send, {"type": "http.response.body", "body": b"".join(items), "more_body": True})
+                    last_data = loop.time()
                 if reason is not None:
                     if started:
                         await _send(send, {"type": "http.response.body", "body": b"", "more_body": False})
@@ -78,10 +81,16 @@ class LiveTsResponse(Response):
                     return
                 if items:
                     continue
-                timeout = None if started else deadline - loop.time()
-                if timeout is not None and timeout <= 0:
-                    await self._unavailable(send)
-                    return
+                if started:
+                    timeout = last_data + IDLE_CLOSE_S - loop.time()
+                    if timeout <= 0:
+                        await _send(send, {"type": "http.response.body", "body": b"", "more_body": False})
+                        return
+                else:
+                    timeout = deadline - loop.time()
+                    if timeout <= 0:
+                        await self._unavailable(send)
+                        return
                 waiter = asyncio.ensure_future(wakeup.wait())
                 try:
                     await asyncio.wait({waiter, disconnected}, timeout=timeout,
