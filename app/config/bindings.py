@@ -38,7 +38,7 @@ from app.services.recording.impl.recording_service_impl import RecordingServiceI
 from app.services.recording.recording_service import RecordingService
 from app.services.sensor.impl.sensor_service_impl import SensorServiceImpl
 from app.services.sensor.sensor_service import SensorService
-from app.services.streaming.live_hub import CameraInfo, LiveHub, live_hub_enabled
+from app.services.streaming.live_hub import CameraInfo, LiveHub, log_live_hub_flag
 from app.services.system_config.impl.system_config_service_impl import SystemConfigServiceImpl
 from app.services.system_config.system_config_service import SystemConfigService
 from app.utils.event_manager import event_manager, EventManager
@@ -102,7 +102,7 @@ def _live_camera_lookup(ip):
     return CameraInfo(ip=camera.ip, rtsp_url=camera.rtsp_url(), always_recording=camera.always_recording)
 
 
-live_hub = LiveHub(_live_camera_lookup) if live_hub_enabled(os.environ.get("LIVE_HUB_ENABLED")) else None
+live_hub = LiveHub(_live_camera_lookup) if log_live_hub_flag(os.environ.get("LIVE_HUB_ENABLED")) else None
 if live_hub is not None:
     live_hub.start()
 

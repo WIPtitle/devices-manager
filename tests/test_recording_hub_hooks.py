@@ -345,3 +345,14 @@ def test_ffmpeg_stderr_tail_is_masked_before_cut(monkeypatch, tmp_path, capsys, 
     assert "FFmpeg" in out and "***@192.0.2.10" in out
     for fragment in ("secret", "ecret", "user:"):
         assert fragment not in out
+
+
+
+@pytest.mark.parametrize("value,expected,shown", [
+    (None, True, "unset"), ("", True, "''"), ("typo", True, "'typo'"), ("0", False, "'0'"), ("off", False, "'off'")])
+def test_flag_value_is_logged_once(caplog, value, expected, shown):
+    from app.services.streaming.live_hub import log_live_hub_flag
+    with caplog.at_level("INFO", logger="live_hub"):
+        assert log_live_hub_flag(value) is expected
+    assert [r.getMessage() for r in caplog.records] == [
+        f"live hub {'enabled' if expected else 'disabled'} (LIVE_HUB_ENABLED={shown})"]

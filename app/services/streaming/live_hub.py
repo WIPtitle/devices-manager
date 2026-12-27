@@ -91,6 +91,12 @@ def live_hub_enabled(value: Optional[str]) -> bool:
     return value.strip().lower() not in ("0", "false", "no", "off")
 
 
+def log_live_hub_flag(value: Optional[str]) -> bool:
+    enabled = live_hub_enabled(value)
+    logger.info("live hub %s (LIVE_HUB_ENABLED=%s)", "enabled" if enabled else "disabled",
+                "unset" if value is None else repr(value))
+    return enabled
+
 
 class RateLimitedLog:
     def __init__(self, interval_s: float = 10.0):
