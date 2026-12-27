@@ -3,6 +3,8 @@ import contextlib
 import logging
 from typing import AsyncGenerator
 
+from app.utils.redact import mask_credentials
+
 logger = logging.getLogger(__name__)
 
 KILL_GRACE_S = 2.0
@@ -45,7 +47,7 @@ class FFmpegStreamer:
                 yield chunk
 
         except Exception as e:
-            logger.error(f"Stream error for {self.camera.ip}: {e}")
+            logger.error(f"Stream error for {self.camera.ip}: {mask_credentials(str(e))}")
         finally:
             self.cleanup()
             await self._reap(process)

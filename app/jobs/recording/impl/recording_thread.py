@@ -299,7 +299,7 @@ class RecordingThread(threading.Thread):
                         with open(stderr_path, 'r') as f:
                             stderr_output = f.read().strip()
                         if stderr_output:
-                            print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}: {mask_credentials(stderr_output[-500:])}")
+                            print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}: {mask_credentials(stderr_output)[-500:]}")
                         else:
                             print(f"FFmpeg exited (code={return_code}) for {self.recording.camera_ip}")
                         os.remove(stderr_path)
@@ -315,7 +315,7 @@ class RecordingThread(threading.Thread):
                     with open(stderr_path, 'r') as f:
                         stderr_output = f.read().strip()
                     if stderr_output:
-                        print(f"FFmpeg stopped for {self.recording.camera_ip}: {mask_credentials(stderr_output[-500:])}")
+                        print(f"FFmpeg stopped for {self.recording.camera_ip}: {mask_credentials(stderr_output)[-500:]}")
                     os.remove(stderr_path)
                 except:
                     pass

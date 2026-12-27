@@ -68,7 +68,7 @@ class OkHub:
         self.stopped = []
 
     def recorder_port(self, ip, variant):
-        return 31000 + 2 * SLOT + variant
+        return 3000 + 2 * SLOT + variant
 
     def recorder_started(self, ip, token, variant):
         self.started.append((ip, variant))
@@ -138,7 +138,7 @@ def release_hub():
 
 def live_tail(variant=0):
     return ["-map", "0:v:0", "-c:v", "copy", "-f", "mpegts", "-muxdelay", "0", "-muxpreload", "0",
-            "-flush_packets", "1", f"udp://127.0.0.1:{31000 + 2 * SLOT + variant}?pkt_size=65424"]
+            "-flush_packets", "1", f"udp://127.0.0.1:{3000 + 2 * SLOT + variant}?pkt_size=65424"]
 
 
 @pytest.mark.parametrize("name,always", [("always", True), ("alarm", False)])
@@ -320,3 +320,39 @@ def test_real_hub_under_contention_recorder_still_starts_with_live_output(monkey
     ("OFF", False), (" off ", False)])
 def test_env_flag(value, expected):
     assert live_hub_enabled(value) is expected
+
+
+@pytest.mark.parametrize("branch", ["stopped", "exited"])
+def test_ffmpeg_stderr_tail_is_masked_before_cut(monkeypatch, tmp_path, capsys, branch):
+    h = Harness(monkeypatch, tmp_path, True)
+    after_cut = "ecret@192.0.2.10:554/stream1"
+    noise = "x" * (500 - len(after_cut) - 1)
+    text = f"{'y' * 300}\nError opening input rtsp://user:s{after_cut} {noise}"
+
+    def popen(cmd, **kw):
+        kw["stderr"].write(text)
+        kw["stderr"].flush()
+        proc = FakeProc()
+        if branch == "stopped":
+            h.thread.running = False
+        else:
+            proc.poll = lambda: setattr(h.thread, "running", False) or 1
+        return proc
+
+    monkeypatch.setattr(rt.subprocess, "Popen", popen)
+    h.run()
+    out = capsys.readouterr().out
+    assert "FFmpeg" in out and "***@192.0.2.10" in out
+    for fragment in ("secret", "ecret", "user:"):
+        assert fragment not in out
+
+
+
+@pytest.mark.parametrize("value,expected,shown", [
+    (None, True, "unset"), ("", True, "''"), ("typo", True, "'typo'"), ("0", False, "'0'"), ("off", False, "'off'")])
+def test_flag_value_is_logged_once(caplog, value, expected, shown):
+    from app.services.streaming.live_hub import log_live_hub_flag
+    with caplog.at_level("INFO", logger="live_hub"):
+        assert log_live_hub_flag(value) is expected
+    assert [r.getMessage() for r in caplog.records] == [
+        f"live hub {'enabled' if expected else 'disabled'} (LIVE_HUB_ENABLED={shown})"]

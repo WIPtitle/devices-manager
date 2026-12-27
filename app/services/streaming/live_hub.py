@@ -34,7 +34,8 @@ HANDOVER_SIGINT_GRACE_S = 0.8
 STDERR_TAIL_LINES = 20
 SPAWN_WAIT_S = 0.3
 
-PORT_BASE = 31000
+PORT_BASE = 3000
+LIVE_PORT_BASE = 4000
 SLOT_COUNT = 500
 REC_KINDS = ("rec_a", "rec_b")
 LIVE_KIND = "live"
@@ -63,7 +64,7 @@ def recorder_port(slot: int, variant: int) -> int:
 
 
 def live_only_port(slot: int) -> int:
-    return PORT_BASE + 2 * SLOT_COUNT + slot
+    return LIVE_PORT_BASE + slot
 
 
 def live_output_args(port: int) -> list:
@@ -88,6 +89,13 @@ def live_hub_enabled(value: Optional[str]) -> bool:
     if value is None:
         return True
     return value.strip().lower() not in ("0", "false", "no", "off")
+
+
+def log_live_hub_flag(value: Optional[str]) -> bool:
+    enabled = live_hub_enabled(value)
+    logger.info("live hub %s (LIVE_HUB_ENABLED=%s)", "enabled" if enabled else "disabled",
+                "unset" if value is None else repr(value))
+    return enabled
 
 
 class RateLimitedLog:
